@@ -1,4 +1,4 @@
-"""Comandos de administração de usuários (rodam como dono do banco: servem para montar o primeiro admin).
+"""Comandos de administração de usuários (rodam como `app_owner`, o dono do banco: montam o primeiro admin).
 
     python -m app.comandos criar-usuario --email maria@terra.com --nome "Maria" [--admin]
     python -m app.comandos dar-acesso --email joao@cliente.com --fazenda "85|BELA VISTA" [--cliente 85]
@@ -15,9 +15,12 @@ import argparse
 import getpass
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import Connection, create_engine, text
+from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 from app.core.seguranca import hash_da_senha
@@ -31,11 +34,21 @@ from app.services.equipe import (
 )
 
 
+@contextmanager
+def conexao_do_dono() -> Iterator[Connection]:
+    """Uma transação com a credencial de migração, já como `app_owner`, como o Alembic faz. No Postgres local essa
+    credencial é o superusuário; no RDS não há superusuário, e quem grava nas tabelas com RLS é o dono (BYPASSRLS)."""
+    engine = create_engine(get_settings().url_migracao(), poolclass=NullPool)
+    with engine.begin() as conexao:
+        conexao.execute(text("SET LOCAL ROLE app_owner"))
+        yield conexao
+
+
 def criar_usuario(email: str, nome: str, admin: bool) -> None:
     senha = os.environ.pop("SENHA_NOVA", None) or getpass.getpass("senha (não aparece): ")
     if len(senha) < 8:
         sys.exit("a senha precisa ter pelo menos 8 caracteres")
-    with create_engine(get_settings().url_migracao()).begin() as conexao:
+    with conexao_do_dono() as conexao:
         conexao.execute(text("""
             INSERT INTO core.usuario (email, nome, senha_hash, eh_admin)
             VALUES (lower(btrim(:email)), :nome, :hash, :admin)
@@ -46,7 +59,7 @@ def criar_usuario(email: str, nome: str, admin: bool) -> None:
 
 
 def dar_acesso(email: str, fazendas: list[str], clientes: list[str]) -> None:
-    with create_engine(get_settings().url_migracao()).begin() as conexao:
+    with conexao_do_dono() as conexao:
         usuario_id = conexao.scalar(text("SELECT id FROM core.usuario WHERE email = lower(btrim(:e))"), {"e": email})
         if usuario_id is None:
             sys.exit(f"usuário {email} não existe; rode criar-usuario antes")
@@ -76,7 +89,7 @@ def _fazenda_id(conexao, fazenda: str):
 
 def importar_equipe(caminho: Path, aplicar: bool) -> None:
     linhas = ler_levantamento(caminho)
-    with create_engine(get_settings().url_migracao()).begin() as conexao:
+    with conexao_do_dono() as conexao:
         equipe = montar_equipe(linhas, fazendas_do_painel(conexao))
         mostrar_equipe(equipe, len(linhas))
         if not aplicar:

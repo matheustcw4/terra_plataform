@@ -8,9 +8,13 @@
 {$DOMINIO} {
 	encode zstd gzip
 
-	# a API
+	# a API; a conexão parada com o uvicorn fecha em 60 s, antes dos 75 s dele (backend/Dockerfile)
 	handle /api/* {
-		reverse_proxy api:8000
+		reverse_proxy api:8000 {
+			transport http {
+				keepalive 60s
+			}
+		}
 	}
 
 	# o painel: os arquivos do build; uma rota do React (ex.: /rebanho/movimentacao) cai no index.html

@@ -1,0 +1,162 @@
+# Produção no EC2 aplicações (AWS), com o banco no RDS do Lake. Guia: docs/04_DEPLOY_EC2.md.
+#
+#   docker compose -f docker-compose.ec2.yml --env-file .env.ec2 --env-file .env.segredos up -d --build
+#
+# A configuração fica em dois arquivos:
+# - .env.ec2: domínio, endereço do RDS e agendas, sem senha nenhuma (modelo: .env.ec2.example);
+# - .env.segredos: as senhas, que o docker/ec2/montar_segredos.sh tira do Secrets Manager.
+#
+# O que muda em relação ao docker-compose.prod.yml (o da VPS):
+# - Não há Postgres no compose: o banco `plataforma` fica no RDS, ao lado do `dw` do Lake.
+# - A migração e o backup usam o login terra_migracao, que não é superusuário: ele vira o dono (`SET ROLE app_owner`).
+# - Toda conexão com o RDS exige TLS e confere o certificado (docker/ec2/certificados).
+# - O Metryx vem do Lake (LAKE_URL), e a plataforma não chama a API do Metryx.
+name: terra-producao
+
+# O que todo serviço do backend tem em comum (a mesma imagem; o comando e as credenciais mudam).
+x-backend: &backend
+  image: terra-backend:latest
+  build: ./backend
+  restart: unless-stopped
+
+x-banco: &banco
+  TZ: America/Cuiaba
+  AMBIENTE: producao
+  POSTGRES_HOST: ${RDS_ENDERECO:?defina RDS_ENDERECO no .env.ec2}
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: plataforma
+  # a libpq lê estas duas em toda conexão (API, worker, migração, backup e o Lake)
+  PGSSLMODE: verify-full
+  PGSSLROOTCERT: /certs/rds-global-bundle.pem
+
+x-certificado: &certificado
+  - ./docker/ec2/certificados:/certs:ro
+
+services:
+  # a fila das cargas; nada a guardar em disco (o resultado de cada carga fica no banco)
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # aplica as migrações a cada subida e sai; a API só sobe depois que ela termina bem
+  migracao:
+    <<: *backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *banco
+      POSTGRES_USER: terra_migracao
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?rode docker/ec2/montar_segredos.sh}
+    volumes: *certificado
+
+  api:
+    <<: *backend
+    environment:
+      <<: *banco
+      APP_USER_PASSWORD: ${APP_USER_PASSWORD:?rode docker/ec2/montar_segredos.sh}
+      JWT_SEGREDO: ${JWT_SEGREDO:?rode docker/ec2/montar_segredos.sh}
+      JWT_MINUTOS: ${JWT_MINUTOS:-480}
+      CORS_ORIGENS: https://${DOMINIO}
+      REDIS_URL: redis://redis:6379/0        # o "Atualizar agora" e a importação de planilhas avisam o worker
+      AGENDA_METRYX: ${AGENDA_METRYX-}       # sem o Metryx ligado, o "Atualizar agora" não aparece
+    volumes: *certificado
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      migracao:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  # executa as cargas, uma por vez
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.tasks.fila", "worker", "--concurrency", "1", "--loglevel", "INFO"]
+    environment:
+      <<: *banco
+      APP_ETL_PASSWORD: ${APP_ETL_PASSWORD:?rode docker/ec2/montar_segredos.sh}
+      REDIS_URL: redis://redis:6379/0
+      # o Metryx pelo Lake: com o LAKE_URL, a carga do Metryx lê as tabelas do pipeline e não chama a API
+      LAKE_URL: postgresql://plataforma_producao:${LAKE_SENHA:?rode docker/ec2/montar_segredos.sh}@${RDS_ENDERECO}:5432/dw
+      AGENDA_METRYX: ${AGENDA_METRYX-}       # o "Atualizar agora" só carrega o Metryx com a agenda dele ligada
+      # só para os tokens que vieram da VPS (o Lake não usa): vazio, a carga pela API fica impossível aqui
+      METRYX_CHAVE_CIFRA: ${METRYX_CHAVE_CIFRA:-}
+    volumes: *certificado
+    depends_on:
+      migracao:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  # dispara as cargas nos horários de AGENDA_* (formato do cron, horário de Cuiabá; vazio desliga)
+  beat:
+    <<: *backend
+    command: ["celery", "-A", "app.tasks.fila", "beat", "--schedule", "/tmp/celerybeat-schedule", "--loglevel", "INFO"]
+    environment:
+      TZ: America/Cuiaba
+      REDIS_URL: redis://redis:6379/0
+      AGENDA_IMPORTACOES: ${AGENDA_IMPORTACOES-*/5 * * * *}   # as planilhas enviadas pela tela que ainda esperam
+      AGENDA_METRYX: ${AGENDA_METRYX-}
+      AGENDA_ESTOQUE: ${AGENDA_ESTOQUE-30 0 1 * *}
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # o painel e a API num endereço só, com HTTPS automático (Caddy)
+  web:
+    image: terra-web:latest
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    restart: unless-stopped
+    environment:
+      DOMINIO: "${DOMINIO:?defina DOMINIO no .env.ec2, por exemplo painel.terra.agr.br}"
+      EMAIL_HTTPS: "${EMAIL_HTTPS:?defina EMAIL_HTTPS no .env.ec2, para os avisos do certificado}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # um pg_dump por dia do banco plataforma, guardado no disco do EC2 (os backups automáticos do RDS são à parte)
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    entrypoint: ["/bin/bash", "/backup.sh"]
+    environment:
+      TZ: America/Cuiaba
+      PGHOST: ${RDS_ENDERECO}
+      PGDATABASE: plataforma
+      PGUSER: terra_migracao
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGSSLMODE: verify-full
+      PGSSLROOTCERT: /certs/rds-global-bundle.pem
+      PAPEL_DO_BACKUP: app_owner
+      HORA_DO_BACKUP: ${HORA_DO_BACKUP:-03:00}
+      DIAS_DE_BACKUP: ${DIAS_DE_BACKUP:-14}
+    volumes:
+      - ./docker/backup/backup.sh:/backup.sh:ro
+      - ./docker/backup/restaurar.sh:/restaurar.sh:ro     # a restauração no EC2 (guia, seção 7.1)
+      - ${BACKUP_HOST_DIR:-/srv/terra/backups}:/backups
+      - ./docker/ec2/certificados:/certs:ro
+    depends_on:
+      # o primeiro backup sai na subida: com o banco já migrado
+      migracao:
+        condition: service_completed_successfully
+
+volumes:
+  caddy_data:
+  caddy_config:

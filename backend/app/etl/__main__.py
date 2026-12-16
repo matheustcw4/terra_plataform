@@ -4,6 +4,7 @@
     python -m app.etl planilhas --pasta DIR [--arquivo NOME ...] [--forcar]   (carga em massa de uma pasta local)
     python -m app.etl planilhas-historico [--ate AAAA-MM] [--prop-faz CHAVE ...]   (carga única; depois de `planilhas`)
     python -m app.etl metryx [--cliente ID ...] [--forcar]
+    python -m app.etl metryx-lake [--cliente ID ...] [--forcar]   (o Metryx lido do Lake, LAKE_URL; não chama a API)
     python -m app.etl metryx-credencial --cliente ID --nome "Nome do cliente"   (lê o token sem ecoar)
     python -m app.etl metryx-conta --nome "Terra"   (a conta mestre, que lista os clientes; lê o token sem ecoar)
     python -m app.etl metryx-clientes   (relê a lista de clientes das contas mestres, sem carregar os dados)
@@ -115,6 +116,20 @@ def _clientes_metryx(engine) -> int:
     return 1 if descoberta.contas_com_erro else 0
 
 
+def _adapter_da_carga(engine, a: argparse.Namespace):
+    if a.cmd == "planilhas":
+        from app.etl.adapters.planilha.adapter import AdapterPlanilha
+        return AdapterPlanilha(a.pasta, arquivos=a.arquivo)
+    if a.cmd == "reprocessar" and a.fonte == "planilha":
+        from app.etl.adapters.planilha.adapter import AdapterPlanilha
+        return AdapterPlanilha(".")          # o reprocessamento usa o bruto guardado, não relê a pasta
+    if a.cmd == "metryx-lake":
+        from app.etl.adapters.metryx.lake import AdapterMetryxPeloLake
+        return AdapterMetryxPeloLake(customers=a.cliente)
+    from app.etl.adapters.metryx.adapter import AdapterMetryx
+    return AdapterMetryx(engine, customers=getattr(a, "cliente", None))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m app.etl", description="Cargas do Projeto Terra")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -132,6 +147,11 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--cliente", action="append")
     m.add_argument("--forcar", action="store_true")
     m.add_argument("--ignorar-guarda", action="store_true")
+    lake = sub.add_parser("metryx-lake", help="carrega os clientes Metryx a partir do Lake (as tabelas do pipeline "
+                                              "dlt), sem chamar a API")
+    lake.add_argument("--cliente", action="append")
+    lake.add_argument("--forcar", action="store_true")
+    lake.add_argument("--ignorar-guarda", action="store_true")
     c = sub.add_parser("metryx-credencial", help="cadastra/rotaciona o token de um cliente Metryx")
     c.add_argument("--cliente", required=True, help="idCustomer do Metryx")
     c.add_argument("--nome", required=True, help="nome do cliente (para o cadastro)")
@@ -176,16 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     motor = MotorCarga(engine, ignorar_guarda=getattr(a, "ignorar_guarda", False))
     if a.cmd == "planilhas-historico":
         return _historico(engine, motor, date.fromisoformat(a.ate + "-01"), a.prop_faz)
-    if a.cmd == "planilhas":
-        from app.etl.adapters.planilha.adapter import AdapterPlanilha
-        adapter = AdapterPlanilha(a.pasta, arquivos=a.arquivo)
-    elif a.cmd == "reprocessar" and a.fonte == "planilha":
-        from app.etl.adapters.planilha.adapter import AdapterPlanilha
-        adapter = AdapterPlanilha(".")          # o reprocessamento usa o bruto guardado, não relê a pasta
-    else:
-        from app.etl.adapters.metryx.adapter import AdapterMetryx
-        adapter = AdapterMetryx(engine, customers=getattr(a, "cliente", None))
-
+    adapter = _adapter_da_carga(engine, a)
     if a.cmd == "reprocessar":
         res = motor.reprocessar(adapter, a.versao)
         print(f"{res.chave}: {res.status} {dict(res.gravadas)} quarentena={res.quarentena} {res.erro or ''}")

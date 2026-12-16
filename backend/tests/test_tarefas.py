@@ -7,10 +7,13 @@ import pytest
 from sqlalchemy import text
 
 from app.core.config import Settings
+from app.etl.adapters.metryx.adapter import AdapterMetryx
+from app.etl.adapters.metryx.lake import AdapterMetryxPeloLake
 from app.etl.adapters.planilha.adapter import AdapterPlanilha
 from app.etl.pipeline import MotorCarga
 from app.tasks.agenda import agenda_das_cargas, horario_do_cron
 from app.tasks.cargas import (
+    adapter_do_metryx,
     atualizacao_agora,
     carga_do_metryx,
     importacoes_na_fila,
@@ -58,6 +61,13 @@ def test_uma_carga_por_vez(engine_etl):
 def test_metryx_sem_credencial_nao_chama_a_api(engine_etl):
     resultado = carga_do_metryx(engine_etl)
     assert resultado["unidades"] == {}
+
+
+def test_com_o_lake_configurado_o_metryx_vem_do_lake(engine_etl):
+    pelo_lake = adapter_do_metryx(engine_etl, Settings(lake_url="postgresql://leitura@lake/dw"))
+    assert isinstance(pelo_lake, AdapterMetryxPeloLake)
+    assert pelo_lake.conninfo == "postgresql://leitura@lake/dw"
+    assert isinstance(adapter_do_metryx(engine_etl, Settings(lake_url=None)), AdapterMetryx)
 
 
 def test_recalculo_do_estoque_estende_ate_o_mes(engine_etl, tmp_path):

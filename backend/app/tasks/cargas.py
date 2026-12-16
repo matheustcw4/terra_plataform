@@ -2,7 +2,8 @@
 (os testes chamam a função direto, sem fila).
 
 As fontes são duas (pedido do usuário, 10/11/2026: o Google Drive deixou de ser fonte): as planilhas enviadas pela
-tela de importação e o Metryx pela API. O resultado detalhado de cada carga fica em `ingest.job` e nas ocorrências
+tela de importação e o Metryx, pela API ou, com o `LAKE_URL` configurado, pelo Lake (as tabelas do pipeline dlt, que já
+chamou a API; no EC2, docs/04_DEPLOY_EC2.md). O resultado detalhado de cada carga fica em `ingest.job` e nas ocorrências
 (aba Pendências); a tarefa devolve só um resumo, que vai para o log do worker.
 """
 
@@ -16,6 +17,7 @@ from sqlalchemy import Engine, text
 from app.core.config import Settings, get_settings
 from app.db.session import engine_etl
 from app.etl.adapters.metryx.adapter import AdapterMetryx
+from app.etl.adapters.metryx.lake import AdapterMetryxPeloLake
 from app.etl.importacao import processar_fila
 from app.etl.pipeline import MotorCarga, ResultadoJob
 from app.tasks.fila import celery
@@ -32,9 +34,18 @@ def resumo(resultado: ResultadoJob) -> dict:
     return {"status": resultado.status, "job_id": str(resultado.job_id), "unidades": dict(unidades)}
 
 
+def adapter_do_metryx(engine: Engine, configuracao: Settings) -> AdapterMetryx | AdapterMetryxPeloLake:
+    """Com o `LAKE_URL`, o Metryx vem do Lake e a plataforma não chama a API (a cota da API é do pipeline); sem ele,
+    da API, com os tokens cifrados no banco."""
+    if configuracao.lake_url:
+        return AdapterMetryxPeloLake(configuracao.lake_url)
+    return AdapterMetryx(engine)
+
+
 def executar_metryx(engine: Engine, usuario_id: UUID | None = None) -> dict:
     """A carga do Metryx em si, sem a trava (quem chama segura a trava)."""
-    return resumo(MotorCarga(engine).executar(AdapterMetryx(engine), usuario_id=usuario_id))
+    adapter = adapter_do_metryx(engine, get_settings())
+    return resumo(MotorCarga(engine).executar(adapter, usuario_id=usuario_id))
 
 
 def carga_do_metryx(engine: Engine, usuario_id: UUID | None = None) -> dict:

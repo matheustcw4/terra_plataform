@@ -414,6 +414,27 @@ Parte IV, Parte V e Parte VI).
 - **"Boletim Resumido"**: o modo Analítico do "Exportar PDF" passou a se chamar assim (é o boletim curto de quatro
   folhas, o da Fazenda CMI); a chave interna continua `analitico`.
 
+**Produção no EC2, com o Metryx pelo Lake (14 a 16/12/2026), preparado; a troca ainda não foi feita:** decisão do
+usuário (14/12/2026): a plataforma sai da VPS e vai para o EC2 de aplicações da pilha `terra-dados` na AWS, ao lado do
+RDS do Lake. Guia em `docs/04_DEPLOY_EC2.md`.
+- **O Metryx pelo Lake:** com o `LAKE_URL`, a carga do Metryx lê as tabelas que o pipeline dlt grava no `dw`
+  (`adapters/metryx/lake.py`; na linha de comando, `python -m app.etl metryx-lake`), e a plataforma não chama a API.
+  O desempate dos bezerros mamando usa a `posicao_na_api`, que o pipeline grava desde 15/12/2026 (pedido em
+  `docs/lake/pedido_ao_pipeline_posicao_na_api.md`); sem ela, a carga avisa `LAKE_SEM_ORDEM_DA_API`. A agenda fica às
+  06h30 de Cuiabá: a carga do pipeline começa às 05h30 de Brasília e dura até 1 hora.
+- **O teste de carga** com 40 usuários (`docs/lake/teste_de_carga_2026-12-15.md`, scripts em
+  `backend/validacao/carga/`) achou uma corrida no keep-alive entre o Caddy e o uvicorn, corrigida (60 s e 75 s).
+- **O banco** está no RDS, num banco `plataforma` irmão do `dw`, criado em 16/12/2026 pelo
+  `docker/ec2/preparar_banco_no_rds.py`. O mestre do RDS dá o BYPASSRLS, então o FORCE do RLS fica. As senhas ficam no
+  segredo `terra-plataforma/producao` do Secrets Manager. O login de migração (`terra_migracao`) não é superusuário:
+  ele troca para o `app_owner` nas migrações, no `app.comandos` e no backup.
+- **A restauração** passou a ser o `docker/backup/restaurar.sh`, numa transação só e sem superusuário: o
+  `pg_restore --clean` esbarra na tabela particionada `raw.payload`.
+- **Falta:**
+  - a mudança no template da pilha: as portas 80 e 443 e a leitura do segredo (pedido em
+    `docs/lake/pedido_ao_pipeline_template_do_ec2.md`);
+  - a instalação no EC2, o ensaio e a janela da troca.
+
 **Planejado do financeiro = só o planejamento (27/11/2026), feito:** pedido do usuário: "planejamento é planejamento
 e vem dos endpoints"; a previsão de contas a pagar e a receber nunca é planejado. Até aqui o planejado do Previsto ×
 Realizado e do Financeiro tinha dois tipos, e o padrão era a previsão financeira do Metryx (`previsao-financeiro`, o

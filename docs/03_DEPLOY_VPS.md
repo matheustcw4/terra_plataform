@@ -3,6 +3,8 @@
 > Como o Terra roda em produção: um `docker compose` numa VPS Linux, com as cargas agendadas pelo Celery, HTTPS
 > automático e backup diário do banco. O desenvolvimento continua no Windows (README); este guia é o da VPS.
 > Validado em 15/10/2026 subindo o `docker-compose.prod.yml` inteiro no Docker Desktop (seção 9).
+> A produção vai sair da VPS para o EC2 aplicações da AWS, com o banco no RDS do Lake (decisão de 14/12/2026). O guia
+> dessa troca é o `04_DEPLOY_EC2.md`; este guia vale até ela.
 
 ## 1. O que sobe
 

@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 !.env.producao.example
+!.env.ec2.example
 
 # dados reais de clientes (nunca versionar)
 dados_exemplo/
@@ -42,3 +43,11 @@ desktop.ini
 # build python
 *.egg-info/
 build/
+
+# teste de carga (validacao/carga): as senhas de teste e os resultados ficam fora do git
+backend/validacao/carga/carga.env
+backend/validacao/carga/usuarios.json
+backend/validacao/carga/resultados/
+
+# certificados do RDS, baixados no EC2 (docker/ec2/certificados/LEIAME.md)
+docker/ec2/certificados/*.pem

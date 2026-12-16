@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     # cadastra a conta sozinha, sem o `metryx-conta` (19/11/2026). No banco ele fica cifrado, como os outros
     metryx_token_mestre: str = ""
     datalake_plan_url: str | None = None      # conninfo do datalake do BI de planilhas (só leitura; carga do histórico)
+    # conninfo do Lake (o Postgres `dw` dos pipelines dlt), só leitura: o Metryx pelo Lake, `python -m app.etl
+    # metryx-lake` (teste-lake). Em produção o RDS só abre pelo túnel do Session Manager e pede SSL (sslmode=require)
+    lake_url: str | None = None
 
     # Cargas agendadas (Celery + Redis). Agenda no formato do cron, "minuto hora dia mês dia-da-semana", no fuso
     # America/Cuiaba; vazia desliga a carga.

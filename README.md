@@ -189,6 +189,10 @@ O deploy na VPS Linux (docker compose com Postgres, Redis, API, worker, beat, Ca
 diário) está em **[docs/03_DEPLOY_VPS.md](docs/03_DEPLOY_VPS.md)**: `docker-compose.prod.yml`, `.env.producao.example`,
 `backend/Dockerfile`, `docker/web/Dockerfile` e `docker/caddy/Caddyfile`.
 
+A ida para o EC2 aplicações da AWS, com o banco `plataforma` no RDS do Lake e o Metryx lido do Lake, está em
+**[docs/04_DEPLOY_EC2.md](docs/04_DEPLOY_EC2.md)**: `docker-compose.ec2.yml`, `.env.ec2.example` e os roteiros de
+`docker/ec2/`. Esse caminho foi preparado em 15/12/2026 e ainda não foi aplicado.
+
 ## Rodar e testar pelo PyCharm
 
 Uma vez por máquina (nesta já está feito: `backend/.venv`, `frontend/node_modules`, `.env` e o banco `terra_validacao`

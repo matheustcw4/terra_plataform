@@ -31,5 +31,7 @@ RUN useradd --create-home --uid 1000 terra
 USER terra
 
 EXPOSE 8000
+# O keep-alive fica acima do do Caddy (60 s, docker/caddy/Caddyfile): com os 5 s padrão, o uvicorn fechava conexões
+# que o Caddy ainda ia reusar (o teste de carga de 15/12/2026 viu a corrida).
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", \
-     "--proxy-headers", "--forwarded-allow-ips", "*"]
+     "--proxy-headers", "--forwarded-allow-ips", "*", "--timeout-keep-alive", "75"]

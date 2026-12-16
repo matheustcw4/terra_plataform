@@ -138,7 +138,8 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
     `dim.parametro`) são **globais**;
   - migração `create_<tabela>` seguida de `rls_<tabela>`.
 - **API:** `/api/v1`, rotas sem prefixo duplicado, um único padrão de nomes (snake_case).
-- **Infra:** tudo em `docker-compose` (db Postgres 16, redis, minio, api, worker, beat, web).
+- **Infra:** tudo em `docker-compose` (db Postgres 16, redis, minio, api, worker, beat, web); no EC2 de produção, o
+  banco fica no RDS e o compose não tem o db (`docker-compose.ec2.yml`).
 - **Idioma:** documentação, UI e mensagens em pt-BR.
 
 ## Status (15/10/2026)
@@ -180,7 +181,13 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
   pelo `disponivel` da situação; a tela acompanha pela trava e pelo `ingest.job` mais recente e, no fim, relê os
   números) e deploy na VPS
   (`docker-compose.prod.yml`, imagens `backend/Dockerfile` e `docker/web/Dockerfile` com Caddy, backup diário; guia
-  em `docs/03_DEPLOY_VPS.md`, validado subindo tudo no Docker Desktop).
+  em `docs/03_DEPLOY_VPS.md`, validado subindo tudo no Docker Desktop). **A produção vai para o EC2** de aplicações da
+  pilha `terra-dados` na AWS (decisão do usuário, 14/12/2026), com o banco `plataforma` no RDS do Lake, ao lado do
+  `dw`: `docker-compose.ec2.yml`, os roteiros de `docker/ec2/` e o guia `docs/04_DEPLOY_EC2.md`. O banco foi criado em
+  16/12/2026 pelo `docker/ec2/preparar_banco_no_rds.py` (o mestre do RDS dá o BYPASSRLS, então o FORCE do RLS fica);
+  as senhas ficam no segredo `terra-plataforma/producao` do Secrets Manager. No RDS não há superusuário: o login de
+  migração (`terra_migracao`) troca para o `app_owner` nas migrações, no `app.comandos` e no backup, e a restauração é
+  o `docker/backup/restaurar.sh` (uma transação só; o `pg_restore --clean` esbarra na tabela particionada).
 - **Administração (só admin):** de-para de categorias (classificar recalcula o estoque), de-para de contas (o DRE
   muda na hora), de-para de atividades (o tipo de atividade do filtro do financeiro; 18/11/2026), usuários (nome, e-mail, senha só como hash argon2 e função), cadastro de funções (`core.funcao`: a
   função do usuário é escolhida nessa lista, não digitada) e acesso às fazendas;
@@ -232,7 +239,7 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
     do desembolso negativa, 10/11/2026); nos lançamentos, a situação do título (conciliado, pago ou em aberto, este
     pelo vencimento e pelo valor a pagar; o excluído no Metryx não entra; migração 0024);
   - **carga do histórico** das planilhas a partir do snapshot do BI (Q6): `python -m app.etl planilhas-historico`;
-  - 218 testes com Postgres real (incluindo a equivalência planilha × Metryx, a API, o admin, as cargas agendadas, o
+  - 229 testes com Postgres real (incluindo a equivalência planilha × Metryx, a API, o admin, as cargas agendadas, o
     boletim analítico, a importação pela tela e as integrações) + 107 testes do front (Vitest);
   - validação contra os BIs em `docs/validacao/`; scripts em `backend/validacao/` (`cruzar`, `classificar`,
     `cruzar_kpis`, `cruzar_compras_e_vendas`, `cruzar_zootecnico`, `cruzar_financeiro`, `cruzar_previsto`,
@@ -263,9 +270,16 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
   recarregada pela API no banco de validação e bate 100% com o DMG do Metryx; em 16/10 foi recarregada de novo com o
   `utilizacao-pasto` (lotação cab/ha 1,26 na safra 25/26 e 0,93 na 26/27, relatório §18). Outros clientes e a agenda do Metryx
   continuam dependendo de autorização explícita (`python -m app.etl metryx-credencial`).
-- Próximos passos: o primeiro deploy (as planilhas chegam pela tela de importação: D8 decidida); classificar os pendentes nas
+- **Metryx pelo Lake** (decisão do usuário, 14/12/2026): com o `LAKE_URL`, a carga do Metryx (a agendada e o
+  `python -m app.etl metryx-lake`) lê as tabelas que o pipeline dlt do projeto dos pipelines grava no `dw` do RDS
+  (`adapters/metryx/lake.py`), e a plataforma não chama a API; sem ele, segue pela API. O desempate dos bezerros
+  mamando usa a `posicao_na_api` que o pipeline grava desde 15/12/2026 (sem ela, o aviso `LAKE_SEM_ORDEM_DA_API`). A
+  agenda do Metryx fica às 06h30 de Cuiabá, depois da carga do pipeline. Teste de carga com 40 usuários em
+  `docs/lake/teste_de_carga_2026-12-15.md`.
+- Próximos passos: a troca para o EC2 (`docs/04_DEPLOY_EC2.md`: o template da pilha, a instalação, o ensaio e a
+  janela); classificar os pendentes nas
   telas de admin (roadmap A–F em `docs/02_PROXIMOS_PASSOS.md` §3).
-- Decisões D1–D10 (proposta §11): D8 decidida (VPS Linux em produção, desenvolvimento no Windows, planilhas pela tela
+- Decisões D1–D10 (proposta §11): D8 decidida (produção no EC2 da AWS desde 14/12/2026, antes a VPS Linux; desenvolvimento no Windows, planilhas pela tela
   de importação) e D10 adiada (só técnicos consultam por ora; permissionamento no final); as demais seguem pendentes. Até lá, use as recomendações da proposta como padrão provisório, marcado com `# TODO(D<n>)`.
 - Como rodar: `docker compose up -d db`; em `backend/`, `.venv/Scripts/python -m pytest` (Python 3.12 via `py -3.12`; host `127.0.0.1:55432`).
   Em `frontend/`: `npm test`, `npm run lint`, `npm run build`. API em dev na porta **8010** (a 8000 costuma estar
