@@ -442,11 +442,11 @@ RDS do Lake. Guia em `docs/04_DEPLOY_EC2.md`.
     `airflow/docs/contrato-planilhas-s3.md`, no projeto dos pipelines; `backend/app/etl/copia_s3.py`, migração
     0033). O worker copia depois da carga e da conferência de acesso, guarda o arquivo até a cópia sair, tenta de
     novo a cada 5 minutos, na ordem da carga de cada nome, e a aba Planilhas avisa a cópia que falhou. A carga
-    interrompida no fim (o worker caiu depois de gravar) deixou de virar erro: o resultado vem da versão gravada.
+    interrompida no fim (o worker caiu depois de gravar) deixou de virar erro: o resultado vem da versão gravada;
+  - a cópia ligada no EC2 (`S3_PLANILHAS_BUCKET`), com o OK do usuário. A passagem do envio inicial não deixou
+    nada para reenviar: o banco do EC2 só tinha 3 envios pela tela, de 09/11/2026. A primeira cópia de verdade
+    sai no próximo envio pela tela do EC2; a planilha enviada pela VPS não vai para o S3.
 - **Falta:**
-  - ligar a cópia no EC2 (`S3_PLANILHAS_BUCKET`), depois da passagem do envio inicial (guia, seção 7.3). Até lá, o
-    schema `planilhas` do Lake fica parado no envio inicial de 12/12/2026. Planilha enviada pela VPS não vai para
-    o S3;
   - o teste de carga no EC2 (passo 7);
   - a janela da troca, quando o domínio passar para o EC2 e a VPS for desligada.
 

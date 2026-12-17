@@ -283,8 +283,8 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
   agenda do Metryx fica às 06h30 de Cuiabá, depois da carga do pipeline. Teste de carga com 40 usuários em
   `docs/lake/teste_de_carga_2026-12-15.md`.
 - Próximos passos: a troca para o EC2 (`docs/04_DEPLOY_EC2.md`: o EC2 está no ar pelo IP, `https://18.216.102.34`,
-  ao lado da VPS, desde 16/12/2026; faltam ligar a cópia das planilhas para o S3 do pipeline, depois da passagem do
-  envio inicial (guia, seção 7.3), o teste de carga e a janela, quando houver domínio); o desempate dos
+  ao lado da VPS, desde 16/12/2026, com a cópia das planilhas para o S3 do pipeline ligada; faltam o teste de carga
+  e a janela, quando houver domínio); o desempate dos
   bezerros mamando, pendente com o usuário (a API muda a ordem entre chamadas; recomendado o "maior"); classificar os pendentes nas
   telas de admin (roadmap A–F em `docs/02_PROXIMOS_PASSOS.md` §3).
 - Decisões D1–D10 (proposta §11): D8 decidida (produção no EC2 da AWS desde 14/12/2026, antes a VPS Linux; desenvolvimento no Windows, planilhas pela tela

@@ -564,6 +564,8 @@ pipelines, e o código fica em `backend/app/etl/copia_s3.py`.
   `planilhas/*`): a plataforma não lê o bucket.
 - **Liga e desliga** pelo `S3_PLANILHAS_BUCKET` do `.env.ec2` (vazio desliga), seguido de `terra up -d worker`. A VPS
   não copia: ela não tem a role, e a planilha enviada por ela não chega ao Lake.
+- **Ligada em 16/12/2026**, com o OK do usuário. O worker tira as credenciais da role dentro do container (o
+  `GetCallerIdentity` da AWS respondeu com a `FuncaoAplicacoes`).
 
 **A passagem do envio inicial para a plataforma.** O envio inicial (12/12/2026, da máquina Windows) levou as planilhas
 da pasta. Uma versão enviada pela plataforma depois disso pode existir só no computador do consultor, porque a
