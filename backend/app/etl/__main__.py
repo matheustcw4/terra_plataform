@@ -133,7 +133,7 @@ def _adapter_da_carga(engine, a: argparse.Namespace):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m app.etl", description="Cargas do Projeto Terra")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("importacoes", help="carrega as planilhas enviadas pela tela que estão na fila")
+    sub.add_parser("importacoes", help="carrega as planilhas da fila da tela (e as copia para o S3, se ligado)")
     p = sub.add_parser("planilhas", help="carga em massa dos RELATÓRIO*.xlsm de uma pasta local (no dia a dia, a tela)")
     p.add_argument("--pasta", required=True)
     p.add_argument("--arquivo", action="append")
@@ -182,8 +182,10 @@ def main(argv: list[str] | None = None) -> int:
         return _clientes_metryx(engine)
 
     if a.cmd == "importacoes":
+        from app.core.config import get_settings
+        from app.etl.copia_s3 import enviador_da_configuracao
         from app.tasks.cargas import importacoes_na_fila
-        print(importacoes_na_fila(engine))
+        print(importacoes_na_fila(engine, enviador_da_configuracao(get_settings())))
         return 0
 
     if a.cmd == "estoque":

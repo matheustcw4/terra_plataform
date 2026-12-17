@@ -5098,6 +5098,36 @@
               }
             ],
             "title": "Finalizado Em"
+          },
+          "copia_s3": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pendente",
+                  "feita"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copia S3"
+          },
+          "copia_s3_tentativas": {
+            "type": "integer",
+            "title": "Copia S3 Tentativas"
+          },
+          "copia_s3_erro": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copia S3 Erro"
           }
         },
         "type": "object",
@@ -5114,7 +5144,10 @@
           "quarentena",
           "fazendas",
           "iniciado_em",
-          "finalizado_em"
+          "finalizado_em",
+          "copia_s3",
+          "copia_s3_tentativas",
+          "copia_s3_erro"
         ],
         "title": "Importacao",
         "description": "Uma planilha enviada pela tela: espera o worker na fila e, depois, mostra o que a carga fez."

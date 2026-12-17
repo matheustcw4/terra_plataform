@@ -119,6 +119,12 @@ class Importacao(Base):
     enviado_em: Mapped[datetime] = mapped_column(**AGORA)
     iniciado_em: Mapped[datetime | None]
     finalizado_em: Mapped[datetime | None]
+    # a cópia para o S3 do pipeline das planilhas (migração 0033, app/etl/copia_s3.py)
+    copia_s3: Mapped[str | None] = mapped_column(Text)
+    copia_s3_tentativas: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    copia_s3_erro: Mapped[str | None] = mapped_column(Text)
+    copia_s3_em: Mapped[datetime | None]
+    copia_s3_versao: Mapped[str | None] = mapped_column(Text)
 
 
 class Payload(Base):

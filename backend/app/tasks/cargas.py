@@ -18,6 +18,7 @@ from app.core.config import Settings, get_settings
 from app.db.session import engine_etl
 from app.etl.adapters.metryx.adapter import AdapterMetryx
 from app.etl.adapters.metryx.lake import AdapterMetryxPeloLake
+from app.etl.copia_s3 import EnviadorDePlanilhas, enviador_da_configuracao, enviar_copias_pendentes
 from app.etl.importacao import processar_fila
 from app.etl.pipeline import MotorCarga, ResultadoJob
 from app.tasks.fila import celery
@@ -67,14 +68,20 @@ def atualizacao_agora(engine: Engine, configuracao: Settings, usuario_id: UUID |
     return carga_do_metryx(engine, usuario_id)
 
 
-def importacoes_na_fila(engine: Engine) -> dict:
+def importacoes_na_fila(engine: Engine, enviador: EnviadorDePlanilhas | None = None) -> dict:
     """As planilhas enviadas pela tela, da mais antiga para a mais nova. Com outra carga rodando, ficam na fila: a API
-    avisa o worker a cada envio, e a agenda (AGENDA_IMPORTACOES) tenta de novo de tempos em tempos."""
+    avisa o worker a cada envio, e a agenda (AGENDA_IMPORTACOES) tenta de novo de tempos em tempos.
+
+    Com o `enviador` (o bucket do pipeline configurado), as planilhas carregadas vão para o S3 depois, ainda com a
+    trava na mão: as que falharam numa rodada saem na seguinte, na ordem da carga (app/etl/copia_s3.py)."""
     with trava_das_cargas(engine, esperar=False) as conseguiu:
         if not conseguiu:
             log.info("importações puladas: outra carga está rodando")
             return {"status": "ocupada"}
-        return {"status": "concluido", "importacoes": processar_fila(engine)}
+        resultado = {"status": "concluido", "importacoes": processar_fila(engine, enviador is not None)}
+        if enviador is not None:
+            resultado["copias_s3"] = enviar_copias_pendentes(engine, enviador)
+        return resultado
 
 
 def recalculo_do_estoque(engine: Engine, ate: date) -> dict:
@@ -105,7 +112,7 @@ def atualizar_agora(usuario_id: str | None = None) -> dict:
 
 @celery.task(name="cargas.importacoes")
 def importar_planilhas_enviadas() -> dict:
-    resultado = importacoes_na_fila(engine_etl())
+    resultado = importacoes_na_fila(engine_etl(), enviador_da_configuracao(get_settings()))
     log.info("planilhas enviadas pela tela: %s", resultado)
     return resultado
 

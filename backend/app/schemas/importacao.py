@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 SituacaoDaImportacao = Literal["na_fila", "processando", "carregada", "carregada_com_avisos", "inalterada",
                                "ignorada", "erro"]
+SituacaoDaCopia = Literal["pendente", "feita"]
 
 
 class Importacao(BaseModel):
@@ -25,3 +26,7 @@ class Importacao(BaseModel):
     fazendas: list[str]                      # as fazendas que a planilha alimentou
     iniciado_em: datetime | None
     finalizado_em: datetime | None
+    # a cópia para o S3 do pipeline das planilhas: None quando não há (desligada, ou o resultado não copia)
+    copia_s3: SituacaoDaCopia | None
+    copia_s3_tentativas: int                 # as tentativas que falharam (a plataforma tenta de novo a cada 5 min)
+    copia_s3_erro: str | None                # o motivo da última falha; só para o admin

@@ -1,7 +1,13 @@
 import { Link, useLocation } from "react-router";
 import type { Importacao } from "../../core/api/tipos";
 import { dataEHora } from "../../logic/formatar";
-import { classeDaSituacao, resumoDaCarga, rotuloDaSituacao, tamanhoLegivel } from "../../logic/importacao";
+import {
+  avisoDaCopia,
+  classeDaSituacao,
+  resumoDaCarga,
+  rotuloDaSituacao,
+  tamanhoLegivel,
+} from "../../logic/importacao";
 
 // As planilhas enviadas (as de quem está logado e as das fazendas que ele acompanha), da mais recente para a mais
 // antiga, com o que a carga fez de cada uma.
@@ -53,8 +59,23 @@ function LinhaDaImportacao({ importacao }: { importacao: Importacao }) {
       </td>
       <td>
         <Resultado importacao={importacao} />
+        <AvisoDaCopia importacao={importacao} />
       </td>
     </tr>
+  );
+}
+
+// A cópia para o Lake que falhou; o motivo (a mensagem da AWS) só chega para o admin.
+function AvisoDaCopia({ importacao }: { importacao: Importacao }) {
+  const aviso = avisoDaCopia(importacao);
+  if (aviso === null) {
+    return null;
+  }
+  return (
+    <span className="importacao-copia">
+      {aviso}
+      {importacao.copia_s3_erro && <span className="sugestao">{importacao.copia_s3_erro}</span>}
+    </span>
   );
 }
 

@@ -420,7 +420,9 @@ RDS do Lake. Guia em `docs/04_DEPLOY_EC2.md`.
 - **O Metryx pelo Lake:** com o `LAKE_URL`, a carga do Metryx lê as tabelas que o pipeline dlt grava no `dw`
   (`adapters/metryx/lake.py`; na linha de comando, `python -m app.etl metryx-lake`), e a plataforma não chama a API.
   O desempate dos bezerros mamando usa a `posicao_na_api`, que o pipeline grava desde 15/12/2026 (pedido em
-  `docs/lake/pedido_ao_pipeline_posicao_na_api.md`); sem ela, a carga avisa `LAKE_SEM_ORDEM_DA_API`. A agenda fica às
+  `docs/lake/pedido_ao_pipeline_posicao_na_api.md`); sem ela, a carga avisa `LAKE_SEM_ORDEM_DA_API`. Em 16/12/2026
+  viu-se que a própria API muda a ordem entre chamadas: a regra vai mudar para uma pelo conteúdo, e a
+  recomendada é o "maior" (pendente com o usuário; §4). A agenda fica às
   06h30 de Cuiabá: a carga do pipeline começa às 05h30 de Brasília e dura até 1 hora.
 - **O teste de carga** com 40 usuários (`docs/lake/teste_de_carga_2026-12-15.md`, scripts em
   `backend/validacao/carga/`) achou uma corrida no keep-alive entre o Caddy e o uvicorn, corrigida (60 s e 75 s).
@@ -430,10 +432,23 @@ RDS do Lake. Guia em `docs/04_DEPLOY_EC2.md`.
   ele troca para o `app_owner` nas migrações, no `app.comandos` e no backup.
 - **A restauração** passou a ser o `docker/backup/restaurar.sh`, numa transação só e sem superusuário: o
   `pg_restore --clean` esbarra na tabela particionada `raw.payload`.
+- **Feito em 16/12/2026:**
+  - a mudança no template da pilha: as portas 80 e 443 e a leitura do segredo;
+  - a instalação no EC2;
+  - o ensaio até a carga do Metryx pelo Lake (passos 1 a 5 do guia, seção 5);
+  - o painel no ar pelo IP, em `https://18.216.102.34`, com o certificado de IP do Let's Encrypt (`CERTIFICADO=ip`),
+    ao lado da VPS, que continua no ar (decisão do usuário: não há domínio por ora);
+  - o código da cópia das planilhas carregadas para o S3 que o pipeline lê (contrato em
+    `airflow/docs/contrato-planilhas-s3.md`, no projeto dos pipelines; `backend/app/etl/copia_s3.py`, migração
+    0033). O worker copia depois da carga e da conferência de acesso, guarda o arquivo até a cópia sair, tenta de
+    novo a cada 5 minutos, na ordem da carga de cada nome, e a aba Planilhas avisa a cópia que falhou. A carga
+    interrompida no fim (o worker caiu depois de gravar) deixou de virar erro: o resultado vem da versão gravada.
 - **Falta:**
-  - a mudança no template da pilha: as portas 80 e 443 e a leitura do segredo (pedido em
-    `docs/lake/pedido_ao_pipeline_template_do_ec2.md`);
-  - a instalação no EC2, o ensaio e a janela da troca.
+  - ligar a cópia no EC2 (`S3_PLANILHAS_BUCKET`), depois da passagem do envio inicial (guia, seção 7.3). Até lá, o
+    schema `planilhas` do Lake fica parado no envio inicial de 12/12/2026. Planilha enviada pela VPS não vai para
+    o S3;
+  - o teste de carga no EC2 (passo 7);
+  - a janela da troca, quando o domínio passar para o EC2 e a VPS for desligada.
 
 **Planejado do financeiro = só o planejamento (27/11/2026), feito:** pedido do usuário: "planejamento é planejamento
 e vem dos endpoints"; a previsão de contas a pagar e a receber nunca é planejado. Até aqui o planejado do Previsto ×
@@ -852,6 +867,7 @@ se os consultores estranharem, separar uma linha "Saldo de abertura" no balanço
 | D7 | Versão oficial do plano Metryx | escolhida pelo consultor; senão, a mais recente. **Provisório no código (27/10/2026):** a mais recente de cada fazenda e safra, com aviso (§3, "Previsto do Metryx") |
 | D8 | Onde roda / acesso ao Drive | **Decidido (15/10 e 09/11/2026):** produção numa VPS Linux (o desenvolvimento segue no Windows); as planilhas chegam pela tela de importação do painel, sem Drive (§3, "Importação de planilhas pela tela") |
 | D9 | Arquivos duplicados | vale o mais recente + override manual |
+| Q2 | Desempate dos bezerros mamando (reaberta em 16/12/2026: a ordem da API muda entre chamadas) | **Pendente, com o usuário:** o código segue no "primeiro"; o estudo recomenda o "maior" (`docs/lake/pedido_ao_pipeline_posicao_na_api.md`, "Conferido em 16/12/2026") |
 | D10 | Clientes finais acessam? | **Adiado (15/10/2026):** por ora só os técnicos da Terra consultam; o permissionamento (papéis consultor/cliente) fica para o final. O RLS por usuário → fazendas já existe |
 
 ---

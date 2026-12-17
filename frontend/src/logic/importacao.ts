@@ -77,6 +77,19 @@ export function resumoDaCarga(importacao: Importacao): string {
   return partes.join(" · ");
 }
 
+// A cópia para o Lake (o S3 do pipeline das planilhas) que já falhou ao menos uma vez; a plataforma tenta de novo
+// sozinha. A cópia que está saindo agora também é "pendente", mas não é aviso: a tela só fala depois de uma falha.
+export function avisoDaCopia(importacao: Importacao): string | null {
+  if (importacao.copia_s3 !== "pendente" || importacao.copia_s3_tentativas === 0) {
+    return null;
+  }
+  let tentativas = `${importacao.copia_s3_tentativas} tentativas`;
+  if (importacao.copia_s3_tentativas === 1) {
+    tentativas = "1 tentativa";
+  }
+  return `A cópia para o Lake ainda não saiu (${tentativas}): a plataforma tenta de novo a cada 5 minutos`;
+}
+
 export function tamanhoLegivel(bytes: number): string {
   if (bytes >= 1024 * 1024) {
     return `${(bytes / (1024 * 1024)).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} MB`;

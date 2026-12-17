@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { Importacao } from "../core/api/tipos";
 import {
   algumaEmAndamento,
+  avisoDaCopia,
   classeDaSituacao,
   motivoDaRecusa,
   resumoDaCarga,
@@ -25,6 +26,9 @@ function importacao(id: string, status: Importacao["status"], avisos = 0, quaren
     fazendas: [],
     iniciado_em: null,
     finalizado_em: null,
+    copia_s3: null,
+    copia_s3_tentativas: 0,
+    copia_s3_erro: null,
   };
 }
 
@@ -66,6 +70,17 @@ describe("a lista de importações", () => {
     expect(terminouAlguma(antes, depois)).toBe(true);
     expect(algumaEmAndamento(depois)).toBe(false);
     expect(terminouAlguma([], [importacao("c", "carregada")])).toBe(false);   // a primeira leitura não conta
+  });
+
+  test("a cópia para o Lake só vira aviso depois de falhar", () => {
+    const carregada = importacao("a", "carregada");
+    expect(avisoDaCopia(carregada)).toBeNull();
+    expect(avisoDaCopia({ ...carregada, copia_s3: "pendente" })).toBeNull();           // está saindo agora
+    expect(avisoDaCopia({ ...carregada, copia_s3: "feita", copia_s3_tentativas: 2 })).toBeNull();
+    expect(avisoDaCopia({ ...carregada, copia_s3: "pendente", copia_s3_tentativas: 1 })).toBe(
+      "A cópia para o Lake ainda não saiu (1 tentativa): a plataforma tenta de novo a cada 5 minutos",
+    );
+    expect(avisoDaCopia({ ...carregada, copia_s3: "pendente", copia_s3_tentativas: 4 })).toContain("(4 tentativas)");
   });
 
   test("o resumo do que é para conferir", () => {

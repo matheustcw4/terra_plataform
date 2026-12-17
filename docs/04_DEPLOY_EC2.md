@@ -86,6 +86,9 @@ O segredo fica num prefixo próprio (`terra-plataforma/`) para o EC2 dos pipelin
 senhas da plataforma. Opcional: um `s3:PutObject` em `backups/plataforma/*` do bucket, para copiar os backups para fora
 do EC2 (seção 7.2).
 
+A `gravar-planilhas` (`s3:PutObject` em `planilhas/*` do bucket do pipeline) já existia e agora é usada pelo worker,
+na cópia das planilhas carregadas pela tela (seção 7.3).
+
 De **você**:
 - o registro DNS `A` do domínio do painel apontando para `18.216.102.34`, com TTL baixo (300) na véspera da troca;
 - a chave de deploy (só leitura) no GitHub para o EC2 clonar o repositório (seção 4);
@@ -207,17 +210,30 @@ enquanto a restauração roda; no EC2, ele ocupa o disco de 30 GB.
 
 ## 4. O EC2 (uma vez)
 
-Pelo Session Manager (console → EC2 → instância `terra-dados-aplicacoes` → **Conectar** → **Session Manager**), vire
-root:
+Pelo Session Manager: no console, EC2 → instância `terra-dados-aplicacoes` → **Conectar** → **Session Manager**; ou, da
+máquina Windows, numa janela só para isso:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Amazon\AWSCLIV2\aws.exe" ssm start-session --target i-0a9e9953afcebbe89 --profile terra --region us-east-2
+```
+
+No cmd, o comando é o mesmo, sem o `&` e com `"%LOCALAPPDATA%\Programs\Amazon\AWSCLIV2\aws.exe"`. Você entra como
+`ssm-user`; vire root:
 
 ```bash
 sudo -i
 ```
 
+A sessão cai depois de uns 20 minutos parada, e o comando que estava rodando morre junto. Por isso, o que demora (o
+`terra build`, a restauração, uma carga) roda dentro do **tmux**, que mantém o terminal vivo no servidor:
+- `tmux new -s terra` abre a sessão; se ela já existe, `tmux attach -t terra`;
+- depois de uma queda, reconecte, rode `sudo -i` e `tmux attach -t terra`: a tela volta como estava;
+- `Ctrl+B` e depois `D` sai sem parar nada; `Ctrl+B` e `C` abre uma segunda janela; `Ctrl+B` e `0` volta à primeira.
+
 O Docker, com os plugins do compose e do buildx (o Amazon Linux 2023 traz o Docker sem os dois):
 
 ```bash
-dnf install -y docker git
+dnf install -y docker git nano tmux
 systemctl enable --now docker
 mkdir -p /usr/local/lib/docker/cli-plugins
 curl -fsSL https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
@@ -239,6 +255,21 @@ git clone git@github.com:matheustcw4/terra_plataform.git /srv/terra/app
 cd /srv/terra/app
 ```
 
+Uma chave para o EC2 buscar o dump na VPS (seções 5 e 6). O EC2 não recebe arquivos, mas sai para a internet: ele
+busca o dump por `scp`, de servidor para servidor (653 MB em 1min30s, em 16/12/2026):
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/vps_dump -N "" -C "ec2-aplicacoes-dump"
+cat ~/.ssh/vps_dump.pub
+```
+
+Na VPS, autorize a chave só vinda do IP do EC2: cole a linha do `cat` no lugar de `ssh-ed25519 AAAA...`. Se o firewall
+da VPS limita o SSH por IP, inclua o `18.216.102.34`. Depois da troca, apague a linha.
+
+```bash
+echo 'from="18.216.102.34" ssh-ed25519 AAAA... ec2-aplicacoes-dump' >> ~/.ssh/authorized_keys
+```
+
 O certificado do RDS, a configuração e as senhas:
 
 ```bash
@@ -251,7 +282,8 @@ source ~/.bashrc
 terra config --quiet && echo "configuração ok"
 ```
 
-Os comandos abaixo usam o alias `terra`, sempre como root. Construa as imagens (alguns minutos na primeira vez):
+Os comandos abaixo usam o alias `terra`, sempre como root. Construa as imagens dentro do tmux (alguns minutos na
+primeira vez):
 
 ```bash
 terra build
@@ -262,69 +294,126 @@ terra build
 O ensaio usa uma cópia de hoje do banco da VPS, sem tirar a VPS do ar. Nas duas máquinas, `terra` é o alias do guia
 dela: na VPS, o do `03_DEPLOY_VPS.md`; no EC2, o da seção 4.
 
+O dump vai da VPS direto para o EC2, e a restauração roda no EC2, que fala com o RDS dentro da AWS. Pela máquina
+Windows (`preparar_banco_no_rds.py restaurar`), a restauração manda o SQL inteiro pelo túnel. O banco da VPS vira 12 GB
+de SQL, que passavam a 0,5 MB/s: seriam umas 6 horas (16/12/2026). Esse caminho fica para bancos pequenos.
+
 1. **Na VPS**, um dump:
 
    ```bash
    terra exec -T db pg_dump -U postgres --format=custom terra > /srv/terra/backups/ensaio-ec2.dump
    ```
 
-2. **Na máquina Windows**, traga o dump e restaure com o túnel aberto. A restauração roda num container `postgres:16`
-   do Docker Desktop, que chega ao túnel pelo `host.docker.internal`. Conferido em 15/12/2026: um container alcança
-   uma porta aberta só no `127.0.0.1` da máquina, como a do túnel.
-
-   ```powershell
-   New-Item -ItemType Directory -Force C:\Workspace\terra_boletim_lake\backups
-   ```
-
-   ```powershell
-   scp usuario@ip-da-vps:/srv/terra/backups/ensaio-ec2.dump C:\Workspace\terra_boletim_lake\backups\
-   ```
-
-   A pasta `backups/` fica fora do git: o dump tem dados de clientes. Apague-o depois do ensaio.
-
-   ```powershell
-   & .\backend\.venv\Scripts\python.exe -I .\docker\ec2\preparar_banco_no_rds.py restaurar --dump C:\Workspace\terra_boletim_lake\backups\ensaio-ec2.dump
-   ```
-
-   No fim, ele mostra a versão das migrações, as contagens e a prova de que o RLS vale. As contagens devem ser as da VPS
-   (seção 6, passo 2).
-
-3. **No EC2**, suba sem domínio: ponha `DOMINIO=:80` no `.env.ec2`, e o Caddy serve só HTTP, sem certificado.
+2. **No EC2**, traga o dump com a chave da seção 4. Use o mesmo usuário e o mesmo endereço do SSH da VPS; se a porta
+   não for a 22, acrescente `-P porta`:
 
    ```bash
-   terra up -d
-   terra ps        # api "healthy" e web de pé
+   df -h /
+   scp -i ~/.ssh/vps_dump usuario@ip-da-vps:/srv/terra/backups/ensaio-ec2.dump /srv/terra/backups/
    ```
 
-4. **Na máquina Windows**, abra o painel por um túnel até a porta 80 do EC2 e entre em http://localhost:8089, sem abrir
-   porta nenhuma:
+   A restauração precisa de uns 13 GB livres no disco do EC2, para o SQL temporário.
 
-   ```powershell
-   & "$env:LOCALAPPDATA\Programs\Amazon\AWSCLIV2\aws.exe" ssm start-session --target i-0a9e9953afcebbe89 --document-name AWS-StartPortForwardingSession --parameters "portNumber=80,localPortNumber=8089" --profile terra --region us-east-2
+3. **No EC2, dentro do tmux**, pare a plataforma e restaure:
+
+   ```bash
+   cd /srv/terra/app
+   terra stop
+   terra run --rm --no-deps --entrypoint bash backup /restaurar.sh /backups/ensaio-ec2.dump
    ```
 
-5. **Confira:**
-   - o login, o MENU e as páginas de algumas fazendas de planilha e do Metryx;
-   - uma carga do Metryx pelo Lake:
+   - É o mesmo `restaurar.sh` da seção 7.1: numa transação só, ele troca tudo o que é do `app_owner` pelo dump. Se
+     falhar, nada muda.
+   - Em 16/12/2026, ficou 1min30s em "lendo" (o dump vira SQL) e uns 5 minutos em "carregando" (os 12 GB).
+   - **Uma restauração por vez.** Duas ao mesmo tempo esperam uma pela outra (seção 9).
+   - Para ver o progresso, abra uma segunda janela do tmux (`Ctrl+B` e `C`). A conta lê a posição do `psql` no SQL:
 
      ```bash
-     terra exec worker celery -A app.tasks.fila call cargas.metryx
-     terra logs -f worker
+     PID=$(pgrep -x psql); for fd in /proc/$PID/fd/*; do case $(readlink $fd) in *.sql) TOTAL=$(stat -L -c %s $fd); POS=$(awk '/^pos/{print $2}' /proc/$PID/fdinfo/${fd##*/}); echo "$((POS*100/TOTAL))% ($((POS/1048576)) MB de $((TOTAL/1048576)) MB)";; esac; done
      ```
 
-     Os números do Metryx devem bater com os da VPS. Fazem exceção o que mudou no Metryx desde a última carga da VPS e os
-     bezerros mamando até a carga do pipeline com a `posicao_na_api` (16/12/2026).
-   - o backup, que sai na subida: `ls -lh /srv/terra/backups`.
+4. **No EC2**, confira as contagens e o RLS:
 
-6. **O teste de carga no EC2**: o mesmo de `docs/lake/teste_de_carga_2026-12-15.md`, de dentro da rede do compose (o
+   ```bash
+   terra run --rm --no-deps -T --entrypoint psql backup -X -c "SET ROLE app_owner" -f - < docker/ec2/contagens.sql
+   terra run --rm --no-deps -T api python -c "from sqlalchemy import text; from app.db.session import engine_api; print(engine_api().connect().scalar(text('SELECT count(*) FROM core.fazenda')), 'fazendas para o app_user sem usuário')"
+   ```
+
+   As contagens têm de ser as da VPS (a mesma consulta, na seção 6, passo 2). O segundo comando tem de mostrar 0. Em
+   16/12/2026: versão 0032, 324 fazendas, 38 usuários, 416.540 lançamentos e as 37 tabelas com RLS.
+
+5. **No EC2**, uma carga do Metryx pelo Lake, só com o worker, sem o painel:
+
+   ```bash
+   terra up -d worker
+   terra exec -T worker celery -A app.tasks.fila call cargas.metryx
+   terra logs -f worker
+   ```
+
+   Os números do Metryx devem bater com os da VPS, menos o que mudou no Metryx desde a última carga dela. O
+   resultado aparece no fim do log (`carga do Metryx: {'status': ...}`) e, com o painel de pé, na aba Integrações →
+   Metryx.
+
+   Em 16/12/2026, comparada com a carga pela API da VPS das 03h00 do mesmo dia:
+   - Levou 3min45s: 17 clientes carregados e 1 com erro, o "TESTE - Kasé Metryx", que na VPS dá o mesmo erro (o token
+     não tem a permissão da fazenda). Nenhum aviso `LAKE_SEM_ORDEM_DA_API`.
+   - As contagens de todas as tabelas ficaram iguais.
+   - Os movimentos do realizado e do planejado (cabeças, kg e valor por tipo) e o orçamento bateram exatamente.
+   - Os lançamentos bateram a menos de centavos: de R$ 0,01 a R$ 0,20 por fazenda, nas mesmas linhas. A causa é o
+     Lake arredondar na 10ª casa antes da plataforma arredondar na 2ª.
+   - O estoque **não bateu** em 53 fins de mês de 11 fazendas (ex.: Fazenda Junqueira, jan/2024: 2.851 cabeças pela
+     API e 1.435 pelo Lake).
+     - O balanço tem os mesmos registros, em outra ordem. A ordem é da própria API, que muda de uma chamada para
+       outra.
+     - O desempate dos bezerros mamando ("primeiro" da lista, no `saldo.py`) depende dela. Por isso, nem duas cargas
+       pela API garantem o mesmo estoque nesses dias.
+     - A correção é uma regra de desempate pelo conteúdo, na plataforma. Detalhes em
+       `docs/lake/pedido_ao_pipeline_posicao_na_api.md`, "Conferido em 16/12/2026".
+     - **Pendente, com o usuário (16/12/2026):** o estudo recomenda o "maior", a regra das outras categorias.
+       O usuário valida antes da troca da regra. Não trava a migração: a VPS, pela API, tem o mesmo problema.
+
+6. **O painel, com HTTPS.** As portas 80 e 443 estão abertas para a internet (seção 1.1). Por isso o painel não usa
+   `DOMINIO=:80`, que o deixaria público sem HTTPS.
+
+   **Sem domínio, pelo IP** (decisão do usuário, 16/12/2026: não há DNS nem domínio por ora, e a VPS continua no ar):
+   no `.env.ec2`, `DOMINIO=18.216.102.34` e `CERTIFICADO=ip`. O painel fica em `https://18.216.102.34`.
+   - O Let's Encrypt emite certificado para IP desde janeiro de 2026, mas só o de 6 dias (perfil `shortlived`). O
+     Caddy renova sozinho. Se ele falhar, o Caddy usa o certificado próprio, e o navegador avisa.
+   - Quem entra pelo IP não manda o nome do servidor no TLS (SNI). Sem o `default_sni` do Caddyfile, o Caddy recusa
+     a conexão (o navegador mostra erro de TLS).
+   - Em 16/12/2026 o certificado saiu na primeira tentativa (validação `tls-alpn-01`, pela 443).
+
+   **Com domínio:** crie o registro `A` do domínio (ou de um subdomínio de teste) em `18.216.102.34`, ponha o nome
+   no `DOMINIO` e tire o `CERTIFICADO` (ou `CERTIFICADO=dominio`).
+
+   Depois, suba tudo:
+
+     ```bash
+     terra up -d
+     terra ps                              # api "healthy" e web de pé
+     terra logs web | grep -i certificate  # o Caddy tirou o certificado
+     ```
+
+   - Confira o login, o MENU e as páginas de algumas fazendas de planilha e do Metryx. Confira também o backup, que
+     sai na subida: `ls -lh /srv/terra/backups`.
+   - Na troca, mudam só o `DOMINIO` e o registro do domínio de sempre. Depois dela, apague o subdomínio de teste.
+   - Com o EC2 no ar ao lado da VPS, os dois bancos se separam: a planilha enviada numa não chega à outra, e o
+     usuário criado numa não existe na outra. Combine com a equipe qual endereço usar. Para trazer a VPS de novo, o
+     dump (passo 1) não precisa parar a VPS; a restauração (passos 2 a 4) apaga o que entrou no EC2.
+
+7. **O teste de carga no EC2**: o mesmo de `docs/lake/teste_de_carga_2026-12-15.md`, de dentro da rede do compose (o
    túnel distorceria os tempos).
    - O `usuarios.py` cria os 40 usuários de teste.
    - O `simulador.py` roda com o `BASE` em `http://api:8000/api/v1`.
-   - Os usuários de teste somem na troca, com a restauração `--substituir`.
+   - Os usuários de teste somem na troca, com a restauração.
 
-O ensaio pode se repetir quantas vezes for preciso. Cada `restaurar --substituir` traz uma cópia nova.
+O ensaio pode se repetir quantas vezes for preciso: cada restauração traz uma cópia nova. Depois, apague os dumps de
+ensaio do EC2 e da VPS (`rm /srv/terra/backups/ensaio-ec2.dump` nas duas): eles têm dados de clientes.
 
 ## 6. A janela da troca
+
+Em 16/12/2026 o EC2 entrou no ar pelo IP, ao lado da VPS, sem parar a VPS (decisão do usuário). Esta janela fica para
+quando o domínio passar para o EC2 e a VPS for desligada.
 
 Na véspera:
 - baixe o TTL do registro DNS para 300;
@@ -360,20 +449,18 @@ Na véspera:
    terra exec -T db pg_dump -U postgres --format=custom terra > /srv/terra/backups/troca-ec2.dump
    ```
 
-4. **Na máquina Windows**, traga o dump e restaure por cima do ensaio, com o túnel aberto:
+4. **No EC2, dentro do tmux**, traga o dump e restaure por cima do ensaio:
 
-   ```powershell
-   scp usuario@ip-da-vps:/srv/terra/backups/troca-ec2.dump C:\Workspace\terra_boletim_lake\backups\
+   ```bash
+   scp -i ~/.ssh/vps_dump usuario@ip-da-vps:/srv/terra/backups/troca-ec2.dump /srv/terra/backups/
+   cd /srv/terra/app
+   terra stop
+   terra run --rm --no-deps --entrypoint bash backup /restaurar.sh /backups/troca-ec2.dump
+   terra run --rm --no-deps -T --entrypoint psql backup -X -c "SET ROLE app_owner" -f - < docker/ec2/contagens.sql
    ```
 
-   Antes, pare o EC2 (`terra stop web api worker beat backup`): com conexões abertas, a restauração fica esperando
-   por elas.
-
-   ```powershell
-   & .\backend\.venv\Scripts\python.exe -I .\docker\ec2\preparar_banco_no_rds.py restaurar --dump C:\Workspace\terra_boletim_lake\backups\troca-ec2.dump --substituir
-   ```
-
-   As contagens têm de ser as do passo 2.
+   As contagens têm de ser as do passo 2. Pelo ensaio, o painel fica fora do ar uns 15 minutos entre o passo 1 e este:
+   o dump na VPS, 1min30s de cópia e uns 7 minutos de restauração.
 
 5. **No EC2**, o domínio de verdade no `.env.ec2` (`DOMINIO=painel...`) e tudo de pé:
 
@@ -395,7 +482,8 @@ Na véspera:
    - uma importação de planilha;
    - uma carga do Metryx (`terra exec worker celery -A app.tasks.fila call cargas.metryx`).
 
-8. **Na VPS**, desligue tudo sem apagar o volume do banco, e guarde a VPS e o `troca-ec2.dump` por 30 dias:
+8. **Na VPS**, desligue tudo sem apagar o volume do banco, e guarde a VPS e o `troca-ec2.dump` por 30 dias. Apague
+   também a linha `ec2-aplicacoes-dump` do `~/.ssh/authorized_keys` (seção 4):
 
    ```bash
    terra down
@@ -458,6 +546,47 @@ no cron do root copia os dumps do dia para o bucket, e o versionamento do bucket
 aws s3 cp /srv/terra/backups/ s3://terra-dados-planilhas-147248321191/backups/plataforma/ --recursive --exclude "*" --include "terra-$(date +%Y%m%d)-*.dump"
 ```
 
+### 7.3 A cópia das planilhas para o S3 do pipeline
+
+A planilha carregada pela tela vai para o bucket que o pipeline das planilhas lê, com o mesmo nome e os mesmos bytes:
+`planilhas/<nome do arquivo>`. A DAG `planilhas_ingestao` do pipeline (05h30) lê só os arquivos que mudaram e faz o
+insert/update no schema `planilhas` do Lake. O contrato é o `airflow/docs/contrato-planilhas-s3.md`, no projeto dos
+pipelines, e o código fica em `backend/app/etl/copia_s3.py`.
+
+- **Quem copia:** o worker, depois da carga e da conferência do acesso de quem enviou. Copiam as importações
+  `carregada`, `carregada_com_avisos` e `inalterada`; `ignorada` e `erro` não copiam. Reenviar o mesmo arquivo pela
+  tela sai `inalterada` e recupera uma cópia que faltou.
+- **Com falha** (o S3 fora do ar, a permissão), a carga continua valendo: o arquivo fica na importação, e a fila
+  tenta de novo a cada envio e a cada 5 minutos (`AGENDA_IMPORTACOES`). A aba Planilhas da tela Integrações avisa
+  "A cópia para o Lake ainda não saiu", e o admin vê o motivo. O worker cair no meio também não perde a cópia.
+- **A ordem:** as cópias de um mesmo nome saem na ordem da carga. Enquanto uma falha, as mais novas do mesmo nome
+  esperam, e uma cópia atrasada nunca passa por cima de uma versão mais nova. A role só grava (`s3:PutObject` em
+  `planilhas/*`): a plataforma não lê o bucket.
+- **Liga e desliga** pelo `S3_PLANILHAS_BUCKET` do `.env.ec2` (vazio desliga), seguido de `terra up -d worker`. A VPS
+  não copia: ela não tem a role, e a planilha enviada por ela não chega ao Lake.
+
+**A passagem do envio inicial para a plataforma.** O envio inicial (12/12/2026, da máquina Windows) levou as planilhas
+da pasta. Uma versão enviada pela plataforma depois disso pode existir só no computador do consultor, porque a
+plataforma não guarda o arquivo carregado. Antes de ligar, veja os envios aceitos depois do envio inicial:
+
+```bash
+terra run --rm --no-deps -T --entrypoint psql backup -X -c "SET ROLE app_owner" -c \
+  "SELECT DISTINCT ON (arquivo) arquivo, enviado_em, enviado_por FROM ingest.importacao WHERE status IN ('carregada', 'carregada_com_avisos', 'inalterada') AND enviado_em >= '2026-12-12' ORDER BY arquivo, enviado_em DESC"
+```
+
+Depois de ligar, peça a quem enviou cada um desses arquivos que o envie de novo pela tela do EC2. Sai `inalterada`
+quando o arquivo é o mesmo que a plataforma carregou, e a cópia vai para o S3.
+
+Para acompanhar as cópias:
+
+```bash
+terra logs --since 24h worker | grep -i "cópia"
+terra run --rm --no-deps -T --entrypoint psql backup -X -c "SET ROLE app_owner" -c \
+  "SELECT copia_s3, count(*), max(copia_s3_tentativas) AS tentativas, max(copia_s3_em) AS ultima FROM ingest.importacao GROUP BY 1"
+```
+
+Se a cópia for desligada com cópias pendentes, elas ficam no banco, com o arquivo, até a cópia ser ligada de novo.
+
 ## 8. Segurança (lista de conferência)
 
 - `.env.ec2` e `.env.segredos` com `chmod 600`, fora do git (o `.gitignore` já ignora `.env.*`);
@@ -478,7 +607,19 @@ aws s3 cp /srv/terra/backups/ s3://terra-dados-planilhas-147248321191/backups/pl
 | `terra config` reclama de `POSTGRES_PASSWORD` | o `.env.segredos` não existe | `bash docker/ec2/montar_segredos.sh`; sem a permissão da seção 1.1, ele devolve `AccessDenied` |
 | a migração falha com "certificate verify failed" | falta o pacote de certificados do RDS | o `curl` da seção 4 |
 | a migração falha com "permission denied to set role" | o `terra_migracao` não é membro do `app_owner` | rode o `criar` de novo (seção 3) |
-| o `restaurar` diz que o banco já tem dados | é o comportamento padrão | `--substituir`, com o EC2 parado |
-| a restauração fica parada em "carregando" | há conexões abertas (o EC2 de pé) segurando as tabelas | `terra stop web api worker beat backup` |
+| o `restaurar` da máquina Windows diz que o banco já tem dados | é o comportamento padrão | `--substituir`, com o EC2 parado |
+| a restauração fica em "carregando" com o progresso parado perto de 0% | outra sessão segura o banco: o EC2 de pé, outra restauração, ou uma restauração interrompida cuja conexão ficou aberta no RDS (16/12/2026: a da máquina Windows, já parada, seguia aberta pelo túnel) | `terra stop`; depois, as consultas abaixo |
+| a sessão do Session Manager caiu no meio de um comando | ela cai depois de uns 20 minutos parada | o tmux (seção 4) |
 | o painel não abre em HTTPS | o DNS ainda não aponta para o EC2, ou a 80/443 está fechada | `dig`; `terra logs web`; o *security group* (seção 1.1) |
 | o Metryx não mudou depois do "Atualizar agora" | o Lake só muda na carga diária do pipeline | normal; a carga do dia aparece depois das 06h30 de Cuiabá |
+| a aba Planilhas avisa "A cópia para o Lake ainda não saiu" | o S3 não respondeu, ou a role perdeu o `s3:PutObject` em `planilhas/*` | o motivo aparece para o admin na própria aba e em `terra logs worker`; a fila tenta de novo a cada 5 minutos (seção 7.3) |
+| a planilha enviada pela tela não chegou ao schema `planilhas` do Lake | a cópia está pendente, ela foi enviada pela VPS, ou a DAG ainda não rodou | a seção 7.3; a DAG roda às 05h30 |
+
+A sessão que segura o banco aparece no `pg_stat_activity`, com a coluna `bloqueado_por` da que espera apontando para
+ela. Ela é do mesmo login da restauração, e o próprio `terra_migracao` pode encerrá-la. O RDS desfaz a transação dela, e
+a restauração que esperava segue sozinha:
+
+```bash
+terra run --rm --no-deps -T --entrypoint psql backup -X -c "SELECT pid, client_addr, backend_start, state, pg_blocking_pids(pid) AS bloqueado_por, left(query, 50) AS comando FROM pg_stat_activity WHERE usename = 'terra_migracao' AND pid <> pg_backend_pid()"
+terra run --rm --no-deps -T --entrypoint psql backup -X -c "SELECT pg_terminate_backend(PID_DA_SESSAO_QUE_SOBROU)"
+```

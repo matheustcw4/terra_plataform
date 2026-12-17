@@ -32,12 +32,14 @@ NOVA = """
     VALUES (:usuario, :enviado_por, :arquivo, :sha256, :tamanho, :conteudo)
     RETURNING id
 """
-# com o RLS, cada um vê as que enviou e as das fazendas que acompanha; o nome das fazendas, só das que vê
+# com o RLS, cada um vê as que enviou e as das fazendas que acompanha; o nome das fazendas, só das que vê. O motivo da
+# cópia para o S3 que falhou só vai para o admin: a mensagem da AWS traz a conta e a role do servidor
 COLUNAS = """
     i.id, i.arquivo, i.tamanho_bytes, i.enviado_por, i.enviado_em,
     coalesce(i.usuario_id = app.usuario_id(), false) AS minha, i.status, i.mensagem, i.avisos, i.quarentena,
     array(SELECT f.nome FROM core.fazenda f WHERE f.id = ANY (i.fazendas) ORDER BY f.nome) AS fazendas,
-    i.iniciado_em, i.finalizado_em
+    i.iniciado_em, i.finalizado_em, i.copia_s3, i.copia_s3_tentativas,
+    CASE WHEN app.eh_admin() THEN i.copia_s3_erro END AS copia_s3_erro
 """
 RECENTES = f"SELECT {COLUNAS} FROM ingest.importacao i ORDER BY i.enviado_em DESC, i.id LIMIT 100"
 UMA = f"SELECT {COLUNAS} FROM ingest.importacao i WHERE i.id = :id"

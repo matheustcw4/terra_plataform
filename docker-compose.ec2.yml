@@ -11,6 +11,7 @@
 # - A migração e o backup usam o login terra_migracao, que não é superusuário: ele vira o dono (`SET ROLE app_owner`).
 # - Toda conexão com o RDS exige TLS e confere o certificado (docker/ec2/certificados).
 # - O Metryx vem do Lake (LAKE_URL), e a plataforma não chama a API do Metryx.
+# - A planilha carregada pela tela vai para o S3 do pipeline das planilhas (S3_PLANILHAS_BUCKET), pela role do EC2.
 name: terra-producao
 
 # O que todo serviço do backend tem em comum (a mesma imagem; o comando e as credenciais mudam).
@@ -90,6 +91,10 @@ services:
       AGENDA_METRYX: ${AGENDA_METRYX-}       # o "Atualizar agora" só carrega o Metryx com a agenda dele ligada
       # só para os tokens que vieram da VPS (o Lake não usa): vazio, a carga pela API fica impossível aqui
       METRYX_CHAVE_CIFRA: ${METRYX_CHAVE_CIFRA:-}
+      # a cópia das planilhas carregadas para o S3 do pipeline (backend/app/etl/copia_s3.py); vazio desliga. Grava
+      # pela role do EC2 (só s3:PutObject em planilhas/*), sem chave no .env
+      S3_PLANILHAS_BUCKET: ${S3_PLANILHAS_BUCKET-}
+      S3_PLANILHAS_PREFIXO: ${S3_PLANILHAS_PREFIXO-planilhas}
     volumes: *certificado
     depends_on:
       migracao:
@@ -121,6 +126,7 @@ services:
     environment:
       DOMINIO: "${DOMINIO:?defina DOMINIO no .env.ec2, por exemplo painel.terra.agr.br}"
       EMAIL_HTTPS: "${EMAIL_HTTPS:?defina EMAIL_HTTPS no .env.ec2, para os avisos do certificado}"
+      CERTIFICADO: "${CERTIFICADO:-dominio}"   # ip: o painel pelo IP, sem domínio (docker/caddy/Caddyfile)
     ports:
       - "80:80"
       - "443:443"

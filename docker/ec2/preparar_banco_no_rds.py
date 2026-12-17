@@ -49,6 +49,8 @@ from psycopg import sql
 
 AWS = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Amazon" / "AWSCLIV2" / "aws.exe"
 RESTAURAR_SH = Path(__file__).resolve().parent.parent / "backup" / "restaurar.sh"
+# o que o restaurar mostra no fim, para comparar com o banco da VPS (guia, seção 6); o EC2 usa o mesmo arquivo
+CONTAGENS = (Path(__file__).resolve().parent / "contagens.sql").read_text(encoding="utf-8")
 PERFIL = ["--profile", "terra", "--region", "us-east-2"]
 PILHA = "terra-dados"
 PORTA_DO_TUNEL = 5442
@@ -64,21 +66,6 @@ DONO_DO_LAKE = "dw_pipelines"
 SCHEMAS_DO_LAKE = ("metryx", "planilhas")
 # o mesmo fuso do Postgres da VPS (o container nasce com TZ=America/Cuiaba); no RDS o padrão é UTC
 FUSO = "America/Cuiaba"
-
-# o que o restaurar mostra no fim, para comparar com a mesma consulta no banco da VPS (guia, seção 6)
-CONTAGENS = """
-SELECT 'alembic' AS item, (SELECT version_num FROM alembic_version) AS valor
-UNION ALL SELECT 'clientes', count(*)::text FROM core.cliente
-UNION ALL SELECT 'fazendas', count(*)::text FROM core.fazenda
-UNION ALL SELECT 'usuarios', count(*)::text FROM core.usuario
-UNION ALL SELECT 'acessos', count(*)::text FROM core.usuario_fazenda
-UNION ALL SELECT 'movimentos', count(*)::text FROM fato.mov_animal
-UNION ALL SELECT 'lancamentos', count(*)::text FROM fato.lancamento_financeiro
-UNION ALL SELECT 'orcamento', count(*)::text FROM fato.orcamento_financeiro
-UNION ALL SELECT 'estoque_mensal', count(*)::text FROM fato.estoque_mensal
-UNION ALL SELECT 'cargas', count(*)::text FROM ingest.job
-UNION ALL SELECT 'tabelas_com_rls', count(*)::text FROM pg_class WHERE relrowsecurity AND relforcerowsecurity
-"""
 
 
 @dataclass

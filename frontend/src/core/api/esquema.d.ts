@@ -1092,6 +1092,12 @@ export interface components {
             iniciado_em: string | null;
             /** Finalizado Em */
             finalizado_em: string | null;
+            /** Copia S3 */
+            copia_s3: ("pendente" | "feita") | null;
+            /** Copia S3 Tentativas */
+            copia_s3_tentativas: number;
+            /** Copia S3 Erro */
+            copia_s3_erro: string | null;
         };
         /** IndicadoresDoLote */
         IndicadoresDoLote: {

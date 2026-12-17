@@ -1,11 +1,29 @@
 # Caddy em produção: um endereço só para o painel e a API (como o Vite faz em desenvolvimento), sem CORS.
 # DOMINIO = o domínio do painel (ex.: painel.terra.agr.br): o Caddy tira e renova o certificado HTTPS sozinho.
-# Para testar sem domínio, DOMINIO=:80 serve só HTTP.
+# Sem domínio, DOMINIO = o IP do servidor, com CERTIFICADO=ip (abaixo). Para testar só com HTTP, DOMINIO=:80.
 {
 	email {$EMAIL_HTTPS}
+	# quem entra pelo IP não manda o nome do servidor (SNI) no TLS; sem um nome padrão, o Caddy recusa a conexão
+	default_sni {$DOMINIO}
+}
+
+# CERTIFICADO=dominio (o padrão): o certificado de sempre do Let's Encrypt
+(certificado-dominio) {
+}
+
+# CERTIFICADO=ip: para um IP, o Let's Encrypt só emite o certificado de 6 dias (perfil shortlived), que o Caddy
+# renova sozinho. Se ele falhar, vale o certificado próprio do Caddy, e o navegador avisa.
+(certificado-ip) {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+		issuer internal
+	}
 }
 
 {$DOMINIO} {
+	import certificado-{$CERTIFICADO:dominio}
 	encode zstd gzip
 
 	# a API; a conexão parada com o uvicorn fecha em 60 s, antes dos 75 s dele (backend/Dockerfile)

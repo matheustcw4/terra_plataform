@@ -205,20 +205,26 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
   - usuários na tela de admin; o primeiro admin pelo `python -m app.comandos` (`criar-usuario`, `dar-acesso`); a
     equipe da consultoria pela planilha de levantamento (`importar-equipe`, `app/services/equipe.py`).
 - **Base de integração e adapters prontos** (ver `README.md` e o §0 de `docs/02_PROXIMOS_PASSOS.md`):
-  - Postgres no compose; migrações 0001–0032 (core/dim/fato/ingest/raw/integracao, RLS, seeds, estoque, "A classificar",
+  - Postgres no compose; migrações 0001–0033 (core/dim/fato/ingest/raw/integracao, RLS, seeds, estoque, "A classificar",
     login, pendências, recálculo do estoque pela API, série nova do estoque começa no início da fazenda, cadastro de
     funções e o RLS dele, tipo do orçamento, versões do planejado, fila da importação de planilhas e o RLS dela, a
     exceção de cada fonte às marcas do centro de custo e o RLS dela, a situação do lançamento, a versão por fazenda e
     o nome do cliente nas unidades do Metryx, a conta mestre do Metryx e o RLS dela, os filtros do financeiro
     (atividade, classificação da fonte e conta bancária) e o RLS deles, a classificação "Outros créditos" do
-    Metryx, o planejado só do planejamento);
+    Metryx, o planejado só do planejamento, a cópia das planilhas para o S3 do pipeline);
   - contrato canônico, motor (guarda de volume, arquivo em dobro, recorte `desde`), CLI `python -m app.etl`;
   - **adapter de planilhas**: as planilhas chegam pela tela **Integrações**, aba Planilhas (09/11/2026, D8; todo usuário,
     só nas fazendas a que tem acesso, e fazenda nova só o admin; `ingest.importacao`, `app/etl/importacao.py`,
     `adapters/planilha/enviada.py`, migrações 0020–0021). **O Google Drive deixou de ser fonte** (pedido do
     usuário, 10/11/2026): as planilhas chegam só pela tela e o Metryx pela API; não há `PLANILHAS_DIR` nem agenda
     de planilhas, e a carga em massa de uma pasta local (uma cópia dos arquivos) continua só pela linha de comando
-    (`python -m app.etl planilhas --pasta DIR`). O adapter foi validado nos 230 `.xlsm` reais;
+    (`python -m app.etl planilhas --pasta DIR`). O adapter foi validado nos 230 `.xlsm` reais. A planilha
+    carregada vai para o S3 do pipeline das planilhas (pedido do usuário, 16/12/2026; contrato
+    `airflow/docs/contrato-planilhas-s3.md` do projeto dos pipelines; `app/etl/copia_s3.py`, migração 0033): o
+    worker copia depois da carga e da conferência de acesso ('carregada', 'carregada_com_avisos' e 'inalterada'),
+    com o mesmo nome e os mesmos bytes, guarda o arquivo até a cópia sair e tenta de novo a cada rodada da fila, na
+    ordem da carga de cada nome; a aba Planilhas avisa a cópia que falhou. Liga com o `S3_PLANILHAS_BUCKET` (só no
+    EC2, pela role dele; vazio em desenvolvimento e nos testes);
   - **adapter Metryx** (cliente HTTP com allow-list, token cifrado, normalizador com a regra de saldo do BI),
     ajustado ao payload real (A29–A32 do relatório de validação §17), com a área de pasto do `utilizacao-pasto` para a
     lotação cab/ha (16/10/2026, §18); a UA do Metryx fica de fora até a API trazê-la; e o **planejamento** (27/10/2026,
@@ -239,8 +245,8 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
     do desembolso negativa, 10/11/2026); nos lançamentos, a situação do título (conciliado, pago ou em aberto, este
     pelo vencimento e pelo valor a pagar; o excluído no Metryx não entra; migração 0024);
   - **carga do histórico** das planilhas a partir do snapshot do BI (Q6): `python -m app.etl planilhas-historico`;
-  - 229 testes com Postgres real (incluindo a equivalência planilha × Metryx, a API, o admin, as cargas agendadas, o
-    boletim analítico, a importação pela tela e as integrações) + 107 testes do front (Vitest);
+  - 243 testes com Postgres real (incluindo a equivalência planilha × Metryx, a API, o admin, as cargas agendadas, o
+    boletim analítico, a importação pela tela, a cópia para o S3 e as integrações) + 108 testes do front (Vitest);
   - validação contra os BIs em `docs/validacao/`; scripts em `backend/validacao/` (`cruzar`, `classificar`,
     `cruzar_kpis`, `cruzar_compras_e_vendas`, `cruzar_zootecnico`, `cruzar_financeiro`, `cruzar_previsto`,
     `layout_do_bi`, `lotacao_sem_area`). A lotação fica igual ao BI mesmo quando um mês com rebanho não tem área, o
@@ -276,8 +282,10 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
   mamando usa a `posicao_na_api` que o pipeline grava desde 15/12/2026 (sem ela, o aviso `LAKE_SEM_ORDEM_DA_API`). A
   agenda do Metryx fica às 06h30 de Cuiabá, depois da carga do pipeline. Teste de carga com 40 usuários em
   `docs/lake/teste_de_carga_2026-12-15.md`.
-- Próximos passos: a troca para o EC2 (`docs/04_DEPLOY_EC2.md`: o template da pilha, a instalação, o ensaio e a
-  janela); classificar os pendentes nas
+- Próximos passos: a troca para o EC2 (`docs/04_DEPLOY_EC2.md`: o EC2 está no ar pelo IP, `https://18.216.102.34`,
+  ao lado da VPS, desde 16/12/2026; faltam ligar a cópia das planilhas para o S3 do pipeline, depois da passagem do
+  envio inicial (guia, seção 7.3), o teste de carga e a janela, quando houver domínio); o desempate dos
+  bezerros mamando, pendente com o usuário (a API muda a ordem entre chamadas; recomendado o "maior"); classificar os pendentes nas
   telas de admin (roadmap A–F em `docs/02_PROXIMOS_PASSOS.md` §3).
 - Decisões D1–D10 (proposta §11): D8 decidida (produção no EC2 da AWS desde 14/12/2026, antes a VPS Linux; desenvolvimento no Windows, planilhas pela tela
   de importação) e D10 adiada (só técnicos consultam por ora; permissionamento no final); as demais seguem pendentes. Até lá, use as recomendações da proposta como padrão provisório, marcado com `# TODO(D<n>)`.

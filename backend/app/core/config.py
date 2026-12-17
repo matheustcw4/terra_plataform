@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     # conninfo do Lake (o Postgres `dw` dos pipelines dlt), só leitura: o Metryx pelo Lake, `python -m app.etl
     # metryx-lake` (teste-lake). Em produção o RDS só abre pelo túnel do Session Manager e pede SSL (sslmode=require)
     lake_url: str | None = None
+    # A cópia das planilhas carregadas para o S3 que o pipeline das planilhas lê (contrato
+    # `airflow/docs/contrato-planilhas-s3.md` do projeto dos pipelines). Sem o bucket, a cópia fica desligada, como em
+    # desenvolvimento e nos testes. Só o worker envia, com a role do EC2 (sem chave fixa no .env).
+    s3_planilhas_bucket: str = ""
+    s3_planilhas_prefixo: str = "planilhas"
+    s3_planilhas_regiao: str = "us-east-2"
 
     # Cargas agendadas (Celery + Redis). Agenda no formato do cron, "minuto hora dia mês dia-da-semana", no fuso
     # America/Cuiaba; vazia desliga a carga.
