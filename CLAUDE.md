@@ -222,8 +222,11 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
     carregada vai para o S3 do pipeline das planilhas (pedido do usuário, 16/12/2026; contrato
     `airflow/docs/contrato-planilhas-s3.md` do projeto dos pipelines; `app/etl/copia_s3.py`, migração 0033): o
     worker copia depois da carga e da conferência de acesso ('carregada', 'carregada_com_avisos' e 'inalterada'),
-    com o mesmo nome e os mesmos bytes, guarda o arquivo até a cópia sair e tenta de novo a cada rodada da fila, na
-    ordem da carga de cada nome; a aba Planilhas avisa a cópia que falhou. Liga com o `S3_PLANILHAS_BUCKET` (só no
+    com os mesmos bytes, numa pasta por fazenda e por versão, como o envio inicial do Drive
+    (`planilhas/<código>/<FAZENDA>/<data do Excel>_<md5>/<nome>`; pedido do usuário, 16/12/2026: o S3 guarda todas
+    as versões e o DW só a mais recente). Nada é sobrescrito. Guarda o arquivo até a cópia sair e tenta de novo a cada
+    rodada da fila, na ordem da carga de cada nome; a aba Planilhas avisa a cópia que falhou. Liga com o
+    `S3_PLANILHAS_BUCKET` (só no
     EC2, pela role dele; vazio em desenvolvimento e nos testes);
   - **adapter Metryx** (cliente HTTP com allow-list, token cifrado, normalizador com a regra de saldo do BI),
     ajustado ao payload real (A29–A32 do relatório de validação §17), com a área de pasto do `utilizacao-pasto` para a
@@ -245,7 +248,7 @@ Um único banco canônico no PostgreSQL, alimentado por dois adapters (Planilha 
     do desembolso negativa, 10/11/2026); nos lançamentos, a situação do título (conciliado, pago ou em aberto, este
     pelo vencimento e pelo valor a pagar; o excluído no Metryx não entra; migração 0024);
   - **carga do histórico** das planilhas a partir do snapshot do BI (Q6): `python -m app.etl planilhas-historico`;
-  - 243 testes com Postgres real (incluindo a equivalência planilha × Metryx, a API, o admin, as cargas agendadas, o
+  - 244 testes com Postgres real (incluindo a equivalência planilha × Metryx, a API, o admin, as cargas agendadas, o
     boletim analítico, a importação pela tela, a cópia para o S3 e as integrações) + 108 testes do front (Vitest);
   - validação contra os BIs em `docs/validacao/`; scripts em `backend/validacao/` (`cruzar`, `classificar`,
     `cruzar_kpis`, `cruzar_compras_e_vendas`, `cruzar_zootecnico`, `cruzar_financeiro`, `cruzar_previsto`,

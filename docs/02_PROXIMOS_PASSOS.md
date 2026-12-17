@@ -446,6 +446,11 @@ RDS do Lake. Guia em `docs/04_DEPLOY_EC2.md`.
   - a cópia ligada no EC2 (`S3_PLANILHAS_BUCKET`), com o OK do usuário. A passagem do envio inicial não deixou
     nada para reenviar: o banco do EC2 só tinha 3 envios pela tela, de 09/11/2026. A primeira cópia de verdade
     sai no próximo envio pela tela do EC2; a planilha enviada pela VPS não vai para o S3.
+  - cada versão vai para a pasta da fazenda no S3, como no envio inicial do Drive (pedido do usuário, 16/12/2026: o
+    S3 guarda todas as versões, organizadas, e o DW só a mais recente):
+    `planilhas/<código>/<FAZENDA>/<data em que o Excel salvou>_<md5 8>/<nome>`. A mesma planilha dá sempre a mesma
+    chave e não vira outra versão (a gravação é condicional). A primeira cópia de verdade, a da 213, saiu antes disso,
+    solta em `planilhas/`.
 - **Falta:**
   - o teste de carga no EC2 (passo 7);
   - a janela da troca, quando o domínio passar para o EC2 e a VPS for desligada.

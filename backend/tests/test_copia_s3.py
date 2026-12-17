@@ -1,11 +1,13 @@
 """A cópia das planilhas carregadas para o S3 do pipeline (contrato `airflow/docs/contrato-planilhas-s3.md` do projeto
 dos pipelines, lista "Testes para aceitar a mudança na plataforma"). Postgres real; o S3 é trocado por um bucket de
-teste, que guarda as versões de cada objeto na ordem em que chegaram: nenhum teste chama a AWS.
+teste, que guarda os objetos na ordem em que chegaram e recusa a chave que já existe (o IfNoneMatch): nenhum teste
+chama a AWS.
 """
 
 import base64
 import hashlib
-from collections import defaultdict
+import io
+import zipfile
 from uuid import UUID, uuid4
 
 import boto3
@@ -23,34 +25,33 @@ from app.tasks.cargas import importacoes_na_fila
 from tests.test_api import entrar, usuario_com_senha
 from tests.test_importacao import ARQUIVO, enviar, fazenda_do_codigo, importadas, planilha
 
+PASTA_DA_FAZENDA = "planilhas/85/TESTE/"
+
 
 class BucketDeTeste:
-    """No lugar do S3: as versões de cada objeto, na ordem; `fora_do_ar` derruba todo envio e `recusados` derruba o
+    """No lugar do S3: os objetos, na ordem em que chegaram; `fora_do_ar` derruba todo envio e `recusados` derruba o
     envio de um conteúdo (pelo sha256)."""
 
     def __init__(self):
-        self.versoes: dict[str, list[bytes]] = defaultdict(list)
-        self.metadados: dict[str, list[str]] = defaultdict(list)
+        self.objetos: dict[str, bytes] = {}
+        self.metadados: dict[str, str] = {}
         self.fora_do_ar = False
         self.recusados: set[str] = set()
 
-    def enviar(self, arquivo: str, conteudo: bytes, sha256: str, importacao_id: UUID) -> str:
+    def enviar(self, arquivo: str, conteudo: bytes, sha256: str, importacao_id: UUID) -> str | None:
         if self.fora_do_ar or sha256 in self.recusados:
             raise ConnectionError("o S3 não respondeu")
         assert sha256_bytes(conteudo) == sha256                 # o S3 de verdade confere pelo ChecksumSHA256
-        chave = chave_do_objeto("planilhas", arquivo)
-        self.versoes[chave].append(conteudo)
-        self.metadados[chave].append(str(importacao_id))
-        return f"versao-{len(self.versoes[chave])}"
+        chave = chave_do_objeto("planilhas", arquivo, conteudo)
+        if chave in self.objetos:
+            return None                                         # o IfNoneMatch: a versão já estava lá
+        self.objetos[chave] = conteudo
+        self.metadados[chave] = str(importacao_id)
+        return f"versao-{len(self.objetos)}"
 
-    def objeto(self, arquivo: str) -> bytes | None:
-        versoes = self.versoes.get(chave_do_objeto("planilhas", arquivo), [])
-        if not versoes:
-            return None
-        return versoes[-1]
-
-    def quantas_versoes(self, arquivo: str) -> int:
-        return len(self.versoes.get(chave_do_objeto("planilhas", arquivo), []))
+    def versoes_de(self, arquivo: str) -> list[bytes]:
+        """As versões do arquivo, cada uma na sua pasta, na ordem em que chegaram."""
+        return [conteudo for chave, conteudo in self.objetos.items() if chave.endswith(f"/{arquivo}")]
 
 
 @pytest.fixture
@@ -77,7 +78,18 @@ def copia_no_banco(engine_super, importacao_id: str):
                          {"id": importacao_id}).one()
 
 
-def test_planilha_aceita_vai_para_o_s3_com_o_mesmo_nome_e_os_mesmos_bytes(api, admin, bucket, engine_etl,
+def pacote_salvo_em(modificado: str | None) -> bytes:
+    """Um zip com o docProps/core.xml que o Excel grava (sem `modificado`, sem o arquivo)."""
+    saida = io.BytesIO()
+    with zipfile.ZipFile(saida, "w") as pacote:
+        pacote.writestr("xl/workbook.xml", "<workbook/>")
+        if modificado is not None:
+            pacote.writestr("docProps/core.xml", '<cp:coreProperties><dcterms:modified xsi:type="dcterms:W3CDTF">'
+                                                 f"{modificado}</dcterms:modified></cp:coreProperties>")
+    return saida.getvalue()
+
+
+def test_planilha_aceita_vai_para_a_pasta_da_fazenda_com_os_mesmos_bytes(api, admin, bucket, engine_etl,
                                                                          engine_super, tmp_path):
     dados = planilha(tmp_path)
     recebida = enviar(api, admin, ARQUIVO, dados).json()
@@ -85,26 +97,30 @@ def test_planilha_aceita_vai_para_o_s3_com_o_mesmo_nome_e_os_mesmos_bytes(api, a
     resultado = importacoes_na_fila(engine_etl, bucket)
 
     assert resultado["copias_s3"] == {"feitas": 1}
-    assert list(bucket.versoes) == [f"planilhas/{ARQUIVO}"]
-    assert sha256_bytes(bucket.objeto(ARQUIVO)) == sha256_bytes(dados)
-    assert bucket.metadados[f"planilhas/{ARQUIVO}"] == [recebida["id"]]       # só o id da importação
+    [chave] = bucket.objetos
+    assert chave == chave_do_objeto("planilhas", ARQUIVO, dados)
+    assert chave.startswith(PASTA_DA_FAZENDA) and chave.endswith(f"_{hashlib.md5(dados).hexdigest()[:8]}/{ARQUIVO}")
+    assert sha256_bytes(bucket.objetos[chave]) == sha256_bytes(dados)
+    assert bucket.metadados[chave] == recebida["id"]                         # só o id da importação
     copia = copia_no_banco(engine_super, recebida["id"])
     assert (copia.copia_s3, copia.copia_s3_versao, copia.tem_arquivo) == ("feita", "versao-1", False)
     [importada] = importadas(api, admin)
     assert (importada["copia_s3"], importada["copia_s3_tentativas"]) == ("feita", 0)
 
 
-def test_mesmo_nome_nova_versao_substitui_o_objeto_na_ordem(api, admin, bucket, engine_etl, tmp_path):
+def test_cada_versao_fica_na_sua_pasta_e_nada_e_sobrescrito(api, admin, bucket, engine_etl, tmp_path):
     primeira, segunda = planilha(tmp_path), planilha(tmp_path, saldo_bezerro=1200)
     enviar(api, admin, ARQUIVO, primeira)
     importacoes_na_fila(engine_etl, bucket)
     enviar(api, admin, ARQUIVO, segunda)
     importacoes_na_fila(engine_etl, bucket)
 
-    assert bucket.versoes[f"planilhas/{ARQUIVO}"] == [primeira, segunda]     # a anterior fica no versionamento
+    assert bucket.versoes_de(ARQUIVO) == [primeira, segunda]
+    assert all(chave.startswith(PASTA_DA_FAZENDA) for chave in bucket.objetos)
+    assert len(bucket.objetos) == 2                                          # duas pastas de versão, a mesma fazenda
 
 
-def test_quem_nao_tem_acesso_nao_muda_o_objeto(api, admin, bucket, engine_etl, engine_super, tmp_path):
+def test_quem_nao_tem_acesso_nao_poe_versao_no_bucket(api, admin, bucket, engine_etl, engine_super, tmp_path):
     original = planilha(tmp_path)
     enviar(api, admin, ARQUIVO, original)
     importacoes_na_fila(engine_etl, bucket)
@@ -116,7 +132,7 @@ def test_quem_nao_tem_acesso_nao_muda_o_objeto(api, admin, bucket, engine_etl, e
 
     assert resultado["importacoes"] == {"erro": 1}
     assert resultado["copias_s3"] == {}
-    assert bucket.versoes[f"planilhas/{ARQUIVO}"] == [original]
+    assert bucket.versoes_de(ARQUIVO) == [original]
     copia = copia_no_banco(engine_super, recusada["id"])
     assert (copia.copia_s3, copia.tem_arquivo) == (None, False)
 
@@ -124,7 +140,7 @@ def test_quem_nao_tem_acesso_nao_muda_o_objeto(api, admin, bucket, engine_etl, e
 def test_erro_e_ignorada_nao_vao_para_o_s3(api, admin, bucket, engine_etl):
     enviar(api, admin, ARQUIVO, b"PK\x03\x04" + b"\x00" * 64)                # parece zip, mas não abre
     assert importacoes_na_fila(engine_etl, bucket)["importacoes"] == {"erro": 1}
-    assert bucket.versoes == {}
+    assert bucket.objetos == {}
     assert situacao_da_copia("ignorada", copiar=True) is None
     assert situacao_da_copia("erro", copiar=True) is None
     assert situacao_da_copia("carregada", copiar=False) is None
@@ -141,7 +157,7 @@ def test_inalterada_com_o_objeto_ausente_cria_o_objeto(api, admin, bucket, engin
 
     assert resultado["importacoes"] == {"inalterada": 1}
     assert resultado["copias_s3"] == {"feitas": 1}
-    assert bucket.objeto(ARQUIVO) == dados
+    assert bucket.versoes_de(ARQUIVO) == [dados]
 
 
 def test_s3_fora_do_ar_a_carga_termina_e_a_copia_sai_quando_ele_volta(api, admin, bucket, engine_etl, engine_super,
@@ -167,7 +183,7 @@ def test_s3_fora_do_ar_a_carga_termina_e_a_copia_sai_quando_ele_volta(api, admin
 
     bucket.fora_do_ar = False
     assert importacoes_na_fila(engine_etl, bucket)["copias_s3"] == {"feitas": 1}
-    assert bucket.objeto(ARQUIVO) == dados
+    assert bucket.versoes_de(ARQUIVO) == [dados]
     copia = copia_no_banco(engine_super, recebida["id"])
     assert (copia.copia_s3, copia.copia_s3_erro, copia.tem_arquivo) == ("feita", None, False)
 
@@ -179,7 +195,7 @@ def test_worker_reiniciado_depois_da_carga_e_antes_da_copia(api, admin, bucket, 
 
     assert copia_no_banco(engine_super, recebida["id"]).copia_s3 == "pendente"
     assert importacoes_na_fila(engine_etl, bucket)["copias_s3"] == {"feitas": 1}
-    assert bucket.objeto(ARQUIVO) == dados
+    assert bucket.versoes_de(ARQUIVO) == [dados]
 
 
 def cair_antes_do_resultado(engine_super, importacao_id: str) -> None:
@@ -203,11 +219,10 @@ def test_worker_que_caiu_antes_do_resultado_nao_perde_a_carga_nem_a_copia(api, a
     assert recuperada["status"] in ("carregada", "carregada_com_avisos")    # antes, virava erro e perdia o arquivo
     assert (recuperada["mensagem"], recuperada["fazendas"]) == (RECUPERADA, ["TESTE"])
     assert resultado["copias_s3"] == {"feitas": 1}
-    assert bucket.objeto(ARQUIVO) == dados
+    assert bucket.versoes_de(ARQUIVO) == [dados]
 
 
-def test_worker_que_caiu_antes_do_resultado_de_um_arquivo_igual_recupera_inalterada(api, admin, bucket, engine_etl,
-                                                                                     engine_super, tmp_path):
+def test_o_mesmo_arquivo_de_novo_nao_vira_outra_versao(api, admin, bucket, engine_etl, engine_super, tmp_path):
     dados = planilha(tmp_path)
     enviar(api, admin, ARQUIVO, dados)
     importacoes_na_fila(engine_etl, bucket)
@@ -220,8 +235,10 @@ def test_worker_que_caiu_antes_do_resultado_de_um_arquivo_igual_recupera_inalter
 
     assert importadas(api, admin)[0]["status"] == "inalterada"
     assert importadas(api, admin)[0]["mensagem"] == JA_CARREGADA
-    assert resultado["copias_s3"] == {"feitas": 1}
-    assert bucket.quantas_versoes(ARQUIVO) == 2
+    assert resultado["copias_s3"] == {"feitas": 1}                           # a versão já estava lá: está feita
+    assert bucket.versoes_de(ARQUIVO) == [dados]
+    copia = copia_no_banco(engine_super, de_novo["id"])
+    assert (copia.copia_s3, copia.copia_s3_versao, copia.tem_arquivo) == ("feita", None, False)
 
 
 def test_sem_a_copia_ligada_o_worker_que_caiu_tambem_recupera_o_resultado(api, admin, engine_etl, engine_super,
@@ -237,7 +254,7 @@ def test_sem_a_copia_ligada_o_worker_que_caiu_tambem_recupera_o_resultado(api, a
     assert (recuperada["copia_s3"], copia_no_banco(engine_super, recebida["id"]).tem_arquivo) == (None, False)
 
 
-def test_copia_atrasada_de_uma_versao_antiga_nao_passa_a_nova(api, admin, bucket, engine_etl, tmp_path):
+def test_as_versoes_chegam_ao_bucket_na_ordem_da_carga(api, admin, bucket, engine_etl, tmp_path):
     antiga, nova = planilha(tmp_path), planilha(tmp_path, saldo_bezerro=1200)
     bucket.recusados.add(sha256_bytes(antiga))       # só a cópia da versão antiga falha
     enviar(api, admin, ARQUIVO, antiga)
@@ -247,11 +264,11 @@ def test_copia_atrasada_de_uma_versao_antiga_nao_passa_a_nova(api, admin, bucket
     resultado = importacoes_na_fila(engine_etl, bucket)
 
     assert resultado["copias_s3"] == {"falharam": 1, "esperando": 1}          # a nova espera a antiga
-    assert bucket.versoes == {}
+    assert bucket.objetos == {}
 
     bucket.recusados.clear()
     assert importacoes_na_fila(engine_etl, bucket)["copias_s3"] == {"feitas": 2}
-    assert bucket.versoes[f"planilhas/{ARQUIVO}"] == [antiga, nova]           # na ordem da carga: vale a nova
+    assert bucket.versoes_de(ARQUIVO) == [antiga, nova]
 
 
 def test_cada_arquivo_tem_a_sua_ordem(api, admin, bucket, engine_etl, tmp_path):
@@ -264,20 +281,47 @@ def test_cada_arquivo_tem_a_sua_ordem(api, admin, bucket, engine_etl, tmp_path):
     resultado = importacoes_na_fila(engine_etl, bucket)
 
     assert resultado["copias_s3"] == {"falharam": 1, "feitas": 1}             # a falha de um não segura o outro
-    assert bucket.quantas_versoes(outra) == 1
+    assert len(bucket.versoes_de(outra)) == 1
 
 
-def test_enviador_s3_grava_o_objeto_com_o_sha256_e_o_id_da_importacao():
+def test_a_chave_segue_as_pastas_do_envio_inicial():
+    salva = pacote_salvo_em("2026-11-06T13:51:50Z")
+    md5 = hashlib.md5(salva).hexdigest()[:8]
+
+    assert chave_do_objeto("planilhas", "RELATÓRIO - 213 - SANTA MARIA- MARCA 30.xlsm", salva) == (
+        f"planilhas/213/SANTA MARIA- MARCA 30/2026-11-06T135150Z_{md5}/RELATÓRIO - 213 - SANTA MARIA- MARCA 30.xlsm")
+    # a pasta da fazenda vai sem acento e em maiúsculas; o código, sem os zeros da frente
+    assert chave_do_objeto("planilhas/", "RELATÓRIOS - 099 - Califórnia.xlsx", salva).startswith(
+        f"planilhas/99/CALIFORNIA/2026-11-06T135150Z_{md5}/")
+    assert chave_do_objeto("planilhas", "RELATÓRIO - 90 - OLHO D`ÁGUA.xlsm", salva).startswith(
+        "planilhas/90/OLHO D AGUA/")
+    sem_data = pacote_salvo_em(None)
+    assert chave_do_objeto("planilhas", "RELATÓRIO - 1 - A.xlsm", sem_data) == (
+        f"planilhas/1/A/sem-data_{hashlib.md5(sem_data).hexdigest()[:8]}/RELATÓRIO - 1 - A.xlsm")
+    with pytest.raises(ValueError):
+        chave_do_objeto("planilhas", "planilha.xlsm", salva)
+
+
+def test_enviador_s3_grava_a_versao_na_pasta_da_fazenda_sem_sobrescrever():
     cliente = boto3.client("s3", region_name="us-east-2", aws_access_key_id="teste", aws_secret_access_key="teste")
     importacao_id = uuid4()
-    dados = b"PK\x03\x04 uma planilha"
-    esperado = {"Bucket": "bucket-do-pipeline", "Key": f"planilhas/{ARQUIVO}", "Body": dados,
+    dados = pacote_salvo_em("2026-12-16T21:48:12Z")
+    esperado = {"Bucket": "bucket-do-pipeline", "Key": chave_do_objeto("planilhas", ARQUIVO, dados), "Body": dados,
+                "IfNoneMatch": "*",
+                "ContentType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 "ChecksumSHA256": base64.b64encode(hashlib.sha256(dados).digest()).decode("ascii"),
-                "Metadata": {"importacao-id": str(importacao_id)}}
+                "Metadata": {"origem": "plataforma", "importacao-id": str(importacao_id)}}
     with Stubber(cliente) as stub:
         stub.add_response("put_object", {"VersionId": "v1"}, esperado)
+        stub.add_client_error("put_object", service_error_code="PreconditionFailed", http_status_code=412,
+                              expected_params=esperado)
+        stub.add_client_error("put_object", service_error_code="AccessDenied", http_status_code=403,
+                              expected_params=esperado)
         enviador = EnviadorS3("bucket-do-pipeline", "planilhas/", "us-east-2", cliente)
         assert enviador.enviar(ARQUIVO, dados, sha256_bytes(dados), importacao_id) == "v1"
+        assert enviador.enviar(ARQUIVO, dados, sha256_bytes(dados), importacao_id) is None   # já estava lá
+        with pytest.raises(Exception, match="AccessDenied"):
+            enviador.enviar(ARQUIVO, dados, sha256_bytes(dados), importacao_id)               # outra falha espera
         stub.assert_no_pending_responses()
 
 

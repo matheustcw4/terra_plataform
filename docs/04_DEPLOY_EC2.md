@@ -548,10 +548,16 @@ aws s3 cp /srv/terra/backups/ s3://terra-dados-planilhas-147248321191/backups/pl
 
 ### 7.3 A cópia das planilhas para o S3 do pipeline
 
-A planilha carregada pela tela vai para o bucket que o pipeline das planilhas lê, com o mesmo nome e os mesmos bytes:
-`planilhas/<nome do arquivo>`. A DAG `planilhas_ingestao` do pipeline (05h30) lê só os arquivos que mudaram e faz o
-insert/update no schema `planilhas` do Lake. O contrato é o `airflow/docs/contrato-planilhas-s3.md`, no projeto dos
-pipelines, e o código fica em `backend/app/etl/copia_s3.py`.
+A planilha carregada pela tela vai para o bucket que o pipeline das planilhas lê, com os mesmos bytes, numa pasta
+por fazenda e, dentro dela, uma pasta por versão, no formato do envio inicial do Drive:
+
+`planilhas/<código>/<FAZENDA sem acento>/<data em que o Excel salvou>_<md5 8>/<nome do arquivo>`
+
+Ex.: `planilhas/213/SANTA MARIA- MARCA 30/2026-11-06T135150Z_09b89003/RELATÓRIO - 213 - SANTA MARIA- MARCA 30.xlsm`.
+O S3 guarda todas as versões e nada é sobrescrito (pedido do usuário, 16/12/2026). A DAG `planilhas_ingestao` do
+pipeline (05h30) lê só os arquivos novos, carrega de cada fazenda a versão que o Excel salvou por último e faz o
+insert/update no schema `planilhas` do Lake, que fica só com a mais recente. O contrato é o
+`airflow/docs/contrato-planilhas-s3.md`, no projeto dos pipelines, e o código fica em `backend/app/etl/copia_s3.py`.
 
 - **Quem copia:** o worker, depois da carga e da conferência do acesso de quem enviou. Copiam as importações
   `carregada`, `carregada_com_avisos` e `inalterada`; `ignorada` e `erro` não copiam. Reenviar o mesmo arquivo pela
@@ -559,13 +565,17 @@ pipelines, e o código fica em `backend/app/etl/copia_s3.py`.
 - **Com falha** (o S3 fora do ar, a permissão), a carga continua valendo: o arquivo fica na importação, e a fila
   tenta de novo a cada envio e a cada 5 minutos (`AGENDA_IMPORTACOES`). A aba Planilhas da tela Integrações avisa
   "A cópia para o Lake ainda não saiu", e o admin vê o motivo. O worker cair no meio também não perde a cópia.
+- **A mesma planilha não vira outra versão:** a chave sai do conteúdo (a data do Excel e o md5), e a gravação é
+  condicional (`IfNoneMatch`). Reenviar o mesmo arquivo, ou o mesmo que veio do Drive no envio inicial, encontra a
+  versão no bucket e dá a cópia por feita.
 - **A ordem:** as cópias de um mesmo nome saem na ordem da carga. Enquanto uma falha, as mais novas do mesmo nome
-  esperam, e uma cópia atrasada nunca passa por cima de uma versão mais nova. A role só grava (`s3:PutObject` em
-  `planilhas/*`): a plataforma não lê o bucket.
+  esperam, e o bucket recebe as versões na ordem em que a plataforma as carregou. A role só grava (`s3:PutObject` em
+  `planilhas/*`): a plataforma não lê nem lista o bucket.
 - **Liga e desliga** pelo `S3_PLANILHAS_BUCKET` do `.env.ec2` (vazio desliga), seguido de `terra up -d worker`. A VPS
   não copia: ela não tem a role, e a planilha enviada por ela não chega ao Lake.
 - **Ligada em 16/12/2026**, com o OK do usuário. O worker tira as credenciais da role dentro do container (o
-  `GetCallerIdentity` da AWS respondeu com a `FuncaoAplicacoes`).
+  `GetCallerIdentity` da AWS respondeu com a `FuncaoAplicacoes`). A primeira cópia de verdade, a da 213, saiu antes
+  das pastas por versão, solta em `planilhas/`.
 
 **A passagem do envio inicial para a plataforma.** O envio inicial (12/12/2026, da máquina Windows) levou as planilhas
 da pasta. Uma versão enviada pela plataforma depois disso pode existir só no computador do consultor, porque a
@@ -585,6 +595,12 @@ Para acompanhar as cópias:
 terra logs --since 24h worker | grep -i "cópia"
 terra run --rm --no-deps -T --entrypoint psql backup -X -c "SET ROLE app_owner" -c \
   "SELECT copia_s3, count(*), max(copia_s3_tentativas) AS tentativas, max(copia_s3_em) AS ultima FROM ingest.importacao GROUP BY 1"
+```
+
+Para ver as versões de uma fazenda no bucket, da máquina Windows (o código da fazenda no prefixo):
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Amazon\AWSCLIV2\aws.exe" s3api list-objects-v2 --bucket terra-dados-planilhas-147248321191 --prefix "planilhas/213/" --query "Contents[].[Key,LastModified,Size]" --output table --profile terra --region us-east-2
 ```
 
 Se a cópia for desligada com cópias pendentes, elas ficam no banco, com o arquivo, até a cópia ser ligada de novo.
